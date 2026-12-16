@@ -1,0 +1,32 @@
+{
+  "candidate_count": 1,
+  "candidates": [
+    {
+      "additions": 197,
+      "deletions": 14,
+      "patch_file": "359bd5908ae2e4173cd8359475518fcf3a14dc0e.patch",
+      "patch_sha256": "eb3b64771b15ccbfbdb672dc02470b2f114ff3a21d130eaa73f89ae49f4c2cef",
+      "paths": [
+        "README.md",
+        "audiocompose/integrations/renderplan.py",
+        "audiocompose/renderplan.py",
+        "audiocompose/sources.py",
+        "docs/architecture.md",
+        "tests/test_compose_renderplan_api.py",
+        "tests/test_renderplan_materialization.py"
+      ],
+      "sha": "359bd5908ae2e4173cd8359475518fcf3a14dc0e",
+      "short_sha": "359bd59",
+      "source_ref": "git:359bd5908ae2e4173cd8359475518fcf3a14dc0e"
+    }
+  ],
+  "git_base_ref": "da978f902162263e69fe810e9288b959dd060c8d",
+  "git_base_sha": "da978f902162263e69fe810e9288b959dd060c8d",
+  "git_head_ref": "359bd5908ae2e4173cd8359475518fcf3a14dc0e",
+  "git_head_sha": "359bd5908ae2e4173cd8359475518fcf3a14dc0e",
+  "git_object_format": "sha1",
+  "include_merges": "nontrivial",
+  "object_type": "git_evidence_manifest",
+  "release_version": "v0.3.13",
+  "schema_version": 1
+}

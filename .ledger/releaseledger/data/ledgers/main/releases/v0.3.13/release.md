@@ -1,0 +1,27 @@
+---
+schema_version: 2
+object_type: release
+versioning:
+  schema_version: 1
+  revision: 3
+version: v0.3.13
+status: planned
+history_state: curated
+title: null
+released_at: null
+previous_version: v0.3.12
+cancel_reason: null
+superseded_by: null
+changelog_file: null
+boundary_ref: null
+source_refs: []
+source_count: null
+entry_count: 1
+artifact_count: 0
+git_base_ref: v0.3.12
+git_base_sha: da978f902162263e69fe810e9288b959dd060c8d
+git_head_ref: HEAD
+git_head_sha: 359bd5908ae2e4173cd8359475518fcf3a14dc0e
+git_range: da978f902162263e69fe810e9288b959dd060c8d..359bd5908ae2e4173cd8359475518fcf3a14dc0e
+git_commit_count: 1
+---
