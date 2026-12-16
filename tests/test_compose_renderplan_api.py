@@ -543,3 +543,29 @@ def test_memory_composition_validates_occurrence_identity_and_emphasis():
             {occurrence: rendered},
             emphasis_policy="strict",
         )
+
+
+def test_memory_composition_accepts_say_as_and_exposes_producer_handoff():
+    text = "Hi, I D child."
+    speech = _speech(
+        text=text,
+        controls=(SpeechControl(4, 7, "say_as", {"interpret_as": "characters"}),),
+    )
+    plan = _plan(speech)
+    rendered = RenderedAudioBuffer(
+        audio=np.full(32, 0.125, dtype=np.float32),
+        sample_rate=16_000,
+    )
+    occurrence = (speech.number, speech.segment_id or speech.computed_id())
+
+    result = audiocompose.compose_renderplan_memory(plan, {occurrence: rendered})
+
+    assert result.timeline[0]["renderplan.upstream_realized_controls"] == [
+        {
+            "name": "say_as",
+            "start": 4,
+            "end": 7,
+            "owner": "upstream-producer",
+            "handoff": "in-memory",
+        }
+    ]

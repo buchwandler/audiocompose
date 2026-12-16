@@ -35,6 +35,8 @@ External `AudioItem` media is resolved separately from the speech manifest. The 
 
 Speech `emphasis` is interpreted only at this RenderPlan materialization boundary. AudioCompose validates the `level` parameter and turns the selected bounded gain into a real `Gain` operation on the speech clip; policy version, source controls/ranges, policy, gain, and application scope are provenance metadata. Without trusted character-to-sample alignment, a full-span control is exact at clip scope; partial controls either fail in `strict` mode or boost the complete segment under the integrated `segment_fallback` default, with a visible warning and original character ranges. Overlaps use the strongest level, not cumulative gain. The generic AudioJob model remains speech-control agnostic, and downstream output-wide loudness/peak processing may reduce the relative boost.
 
+The in-memory `compose_renderplan_memory` path consumes `RenderedAudioBuffer` as completed producer-rendered speech for one exact plan occurrence. It retains the same AudioCompose-owned emphasis behavior, but treats other structurally valid controls as upstream-producer-owned and does not synthesize operations for them. The `renderplan.upstream_realized_controls` entries and in-memory timeline identify owner and handoff; “realized” here is an ownership disposition, not acoustic or semantic verification. Generic persisted audio without validated producer diagnostics continues to reject non-AudioCompose controls.
+
 The direct CLI composes without first persisting an AudioJob:
 
 ```text

@@ -40,7 +40,11 @@ class AudioBufferSource:
 
 @dataclass(frozen=True, slots=True)
 class RenderedAudioBuffer:
-    """Generic in-memory speech audio for RenderPlan composition."""
+    """Completed producer-rendered speech for one exact RenderPlan occurrence.
+
+    On the trusted in-memory handoff, valid non-emphasis controls belong to the
+    upstream producer. This records ownership, not acoustic semantic verification.
+    """
 
     audio: np.ndarray
     sample_rate: int

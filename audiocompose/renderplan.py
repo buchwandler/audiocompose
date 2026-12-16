@@ -98,6 +98,7 @@ def _timeline(job: AudioJob, composition: CompositionResult) -> tuple[Mapping[st
             "render_manifest.wav_sha256",
             "renderplan.word_timings",
             "renderplan.rendered_metadata",
+            "renderplan.upstream_realized_controls",
             "renderplan.emphasis",
         ):
             if key in metadata:

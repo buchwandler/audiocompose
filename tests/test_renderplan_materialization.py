@@ -18,7 +18,15 @@ from renderplan import (
     save_plan,
 )
 
-from audiocompose import AudioClip, AudioJob, AudioSpan, Gain, OutputPolicy, Silence
+from audiocompose import (
+    AudioClip,
+    AudioJob,
+    AudioSpan,
+    Gain,
+    OutputPolicy,
+    RenderedAudioBuffer,
+    Silence,
+)
 from audiocompose.errors import HandoffValidationError
 from audiocompose.integrations.renderplan import (
     load_and_materialize_renderplan_job,
@@ -223,6 +231,23 @@ def test_invalid_emphasis_controls_fail_with_segment_range(tmp_path, control, me
         materialize_renderplan_job(plan, _manifest(plan, [artifact]), render_dir=tmp_path)
 
 
+def test_generic_persisted_say_as_requires_validated_producer_ownership(tmp_path):
+    text = "Hi, I D child."
+    speech = _speech(
+        text=text,
+        controls=(SpeechControl(4, 7, "say_as", {"interpret_as": "characters"}),),
+    )
+    _, artifact = _rendered(tmp_path, speech)
+    plan = _plan(speech)
+
+    with pytest.raises(HandoffValidationError, match="unsupported speech control 'say_as'"):
+        materialize_renderplan_job(
+            plan,
+            _manifest(plan, [artifact]),
+            render_dir=tmp_path,
+        )
+
+
 def test_invalid_mutated_control_range_is_rejected():
     from audiocompose.integrations.renderplan import _speech_emphasis
 
@@ -234,6 +259,93 @@ def test_invalid_mutated_control_range_is_rejected():
         HandoffValidationError, match="speech 1 control range.*expected character offsets"
     ):
         _speech_emphasis(speech, "segment_fallback")
+
+
+def test_memory_controls_are_upstream_owned_and_emphasis_remains_audio_owned():
+    text = "Hi, I D child."
+    controls = (
+        SpeechControl(0, 2, "extension:test-producer-control", {}),
+        SpeechControl(0, len(text), "emphasis", {"level": "strong"}),
+        SpeechControl(4, 7, "say_as", {"interpret_as": "characters"}),
+    )
+    speech = _speech(text=text, controls=controls)
+    plan = _plan(speech)
+    occurrence = (speech.number, speech.segment_id or speech.computed_id())
+    rendered = RenderedAudioBuffer(np.full(32, 0.125, dtype=np.float32), 16_000)
+
+    job = materialize_renderplan_job(
+        plan,
+        rendered_speech={occurrence: rendered},
+        emphasis_policy="strict",
+    )
+
+    clip = job.items[0]
+    assert isinstance(clip, AudioClip)
+    assert clip.operations == (Gain(2.5),)
+    assert clip.metadata["renderplan.upstream_realized_controls"] == [
+        {
+            "name": "extension:test-producer-control",
+            "start": 0,
+            "end": 2,
+            "owner": "upstream-producer",
+            "handoff": "in-memory",
+        },
+        {
+            "name": "say_as",
+            "start": 4,
+            "end": 7,
+            "owner": "upstream-producer",
+            "handoff": "in-memory",
+        },
+    ]
+
+
+def test_unknown_memory_control_adds_no_audiocompose_operation():
+    control = SpeechControl(0, 2, "extension:test-producer-control", {})
+    speech = _speech(controls=(control,))
+    plan = _plan(speech)
+    occurrence = (speech.number, speech.segment_id or speech.computed_id())
+    rendered = RenderedAudioBuffer(np.full(32, 0.125, dtype=np.float32), 16_000)
+
+    job = materialize_renderplan_job(plan, rendered_speech={occurrence: rendered})
+
+    clip = job.items[0]
+    assert isinstance(clip, AudioClip)
+    assert clip.operations == ()
+    assert clip.metadata["renderplan.upstream_realized_controls"][0]["owner"] == "upstream-producer"
+
+
+@pytest.mark.parametrize(
+    ("start", "end"),
+    [
+        (True, 1),
+        ("0", 1),
+        (0, 1.0),
+        (-1, 1),
+        (1, 1),
+        (2, 1),
+        (0, 6),
+    ],
+)
+def test_memory_controls_still_reject_invalid_ranges(start, end):
+    from audiocompose.integrations.renderplan import _speech_emphasis
+
+    speech = _speech(controls=(SpeechControl(0, 1, "say_as", {"interpret_as": "characters"}),))
+    control = speech.controls[0]
+    object.__setattr__(control, "start", start)
+    object.__setattr__(control, "end", end)
+    with pytest.raises(HandoffValidationError, match="expected character offsets"):
+        _speech_emphasis(speech, "segment_fallback", rendered_in_memory=True)
+
+
+@pytest.mark.parametrize("name", [None, "", 42])
+def test_memory_controls_still_reject_invalid_names(name):
+    from audiocompose.integrations.renderplan import _speech_emphasis
+
+    speech = _speech(controls=(SpeechControl(0, 1, "say_as", {"interpret_as": "characters"}),))
+    object.__setattr__(speech.controls[0], "name", name)
+    with pytest.raises(HandoffValidationError, match="control name must be a non-empty string"):
+        _speech_emphasis(speech, "segment_fallback", rendered_in_memory=True)
 
 
 def test_emphasis_policy_and_metadata_affect_audiojob_identity(tmp_path):

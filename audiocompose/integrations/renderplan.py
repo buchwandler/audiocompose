@@ -88,7 +88,7 @@ PAUSE_TAIL_CREDIT_POLICY_ID = "audiocompose.pause-tail-credit.v1"
 
 @dataclass(frozen=True, slots=True)
 class _ValidatedControlOwnership:
-    """Private provenance proof for controls already realized by a trusted producer."""
+    """Validated evidence of producer ownership for this handoff, not acoustic semantic verification."""
 
     producer: str
     plan_id: str
@@ -295,6 +295,22 @@ def _validate_word_timing_starts(
 
 
 _EMPHASIS_GAIN_DB = {"reduced": 0.75, "moderate": 1.5, "strong": 2.5}
+_AUDIOCOMPOSE_OWNED_SPEECH_CONTROLS = frozenset({"emphasis"})
+
+
+def _is_upstream_owned_control(
+    name: object,
+    *,
+    rendered_in_memory: bool,
+    control_ownership: _ValidatedControlOwnership | None,
+) -> bool:
+    if not isinstance(name, str) or not name:
+        return False
+    if name in _AUDIOCOMPOSE_OWNED_SPEECH_CONTROLS:
+        return False
+    if rendered_in_memory:
+        return True
+    return control_ownership is not None and name in control_ownership.realized_controls
 
 
 def _speech_emphasis(
@@ -302,6 +318,7 @@ def _speech_emphasis(
     policy: Literal["segment_fallback", "strict"],
     *,
     control_ownership: _ValidatedControlOwnership | None = None,
+    rendered_in_memory: bool = False,
 ) -> tuple[Gain | None, dict[str, Any] | None]:
     """Validate controls and return the bounded AudioCompose emphasis effect."""
     if policy not in ("segment_fallback", "strict"):
@@ -334,9 +351,15 @@ def _speech_emphasis(
                 f"{context}: expected character offsets satisfying 0 <= start < end <= {len(item.text)}"
             )
         name = getattr(control, "name", None)
+        if not isinstance(name, str) or not name:
+            raise HandoffValidationError(f"{context}: control name must be a non-empty string")
+        if _is_upstream_owned_control(
+            name,
+            rendered_in_memory=rendered_in_memory,
+            control_ownership=control_ownership,
+        ):
+            continue
         if name != "emphasis":
-            if control_ownership is not None and name in control_ownership.realized_controls:
-                continue
             raise HandoffValidationError(
                 f"{context}: unsupported speech control {name!r}; AudioCompose supports 'emphasis' only"
             )
@@ -409,7 +432,10 @@ def _materialize_speech(
         )
     segment_id = item.segment_id or item.computed_id()
     gain, emphasis_report = _speech_emphasis(
-        item, emphasis_policy, control_ownership=control_ownership
+        item,
+        emphasis_policy,
+        control_ownership=control_ownership,
+        rendered_in_memory=rendered_audio is not None,
     )
     metadata: dict[str, Any] = {
         "kind": "speech",
@@ -481,14 +507,24 @@ def _materialize_speech(
         }
     )
     source: AudioSource = AudioBufferSource(conditioned, sample_rate)
-    if control_ownership is not None:
-        realized = [
-            {"name": control.name, "start": control.start, "end": control.end}
-            for control in item.controls
-            if control.name in control_ownership.realized_controls
-        ]
-        if realized:
-            metadata["renderplan.upstream_realized_controls"] = realized
+    upstream_controls = []
+    for control in item.controls:
+        if not _is_upstream_owned_control(
+            getattr(control, "name", None),
+            rendered_in_memory=rendered_audio is not None,
+            control_ownership=control_ownership,
+        ):
+            continue
+        provenance = {
+            "name": control.name,
+            "start": control.start,
+            "end": control.end,
+        }
+        if rendered_audio is not None:
+            provenance.update({"owner": "upstream-producer", "handoff": "in-memory"})
+        upstream_controls.append(provenance)
+    if upstream_controls:
+        metadata["renderplan.upstream_realized_controls"] = upstream_controls
     operations = (gain,) if gain is not None else ()
     if emphasis_report is not None:
         metadata[RENDERPLAN_EMPHASIS] = emphasis_report
