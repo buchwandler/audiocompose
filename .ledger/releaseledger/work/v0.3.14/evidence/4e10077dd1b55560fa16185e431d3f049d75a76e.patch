@@ -1,0 +1,743 @@
+ .github/workflows/python-publish.yml             |  2 +-
+ .github/workflows/tests.yml                      | 10 +--
+ README.md                                        |  3 +
+ audiocompose/cli.py                              |  8 +++
+ audiocompose/integrations/renderplan.py          | 34 +++++++++-
+ audiocompose/integrations/renderplan_metadata.py |  7 +++
+ audiocompose/renderplan.py                       | 13 ++++
+ audiocompose/speech_boundaries.py                | 63 ++++++++++++++++---
+ pyproject.toml                                   |  2 +-
+ tests/conftest.py                                | 29 +++++++++
+ tests/test_compose_renderplan_api.py             | 30 ++++++++-
+ tests/test_renderplan_materialization.py         | 79 +++++++++++++++++++++++-
+ tests/test_speech_boundaries.py                  | 62 +++++++++++++++++++
+ 13 files changed, 321 insertions(+), 21 deletions(-)
+
+diff --git a/.github/workflows/python-publish.yml b/.github/workflows/python-publish.yml
+index 6a51489..c47f9ad 100644
+--- a/.github/workflows/python-publish.yml
++++ b/.github/workflows/python-publish.yml
+@@ -100,7 +100,7 @@ jobs:
+                   Requirement(value) for value in metadata.get_all("Requires-Dist", [])
+               ]
+               assert has_minimum(requirements, "numpy", "1.23")
+-              assert has_minimum(requirements, "audiosig", "0.1.12")
++              assert has_minimum(requirements, "audiosig", "0.1.13")
+               renderplan = next(requirement for requirement in requirements if requirement.name == "renderplan")
+               assert Version("0.2.0") not in renderplan.specifier
+               assert Version("0.2.1") in renderplan.specifier
+diff --git a/.github/workflows/tests.yml b/.github/workflows/tests.yml
+index 79c7566..ba74a42 100644
+--- a/.github/workflows/tests.yml
++++ b/.github/workflows/tests.yml
+@@ -55,7 +55,7 @@ jobs:
+       - name: Install lower-bound package
+         run: |
+           python -m pip install --upgrade pip
+-          python -m pip install "numpy==1.24.0" "audiosig==0.1.12" "renderplan==0.2.1" "packaging"
++          python -m pip install "numpy==1.24.0" "audiosig==0.1.13" "renderplan==0.2.1" "packaging"
+           python -m pip install --no-deps -e .
+           python - <<'PY'
+           from importlib.metadata import requires
+@@ -65,8 +65,8 @@ jobs:
+           requirements = [Requirement(value) for value in (requires("audiocompose") or [])]
+           renderplan = next(requirement for requirement in requirements if requirement.name == "renderplan")
+           audiosig = next(requirement for requirement in requirements if requirement.name == "audiosig")
+-          assert Version("0.1.10") not in audiosig.specifier
+-          assert Version("0.1.12") in audiosig.specifier
++          assert Version("0.1.12") not in audiosig.specifier
++          assert Version("0.1.13") in audiosig.specifier
+           assert Version("0.2.0") not in renderplan.specifier
+           assert Version("0.2.1") in renderplan.specifier
+           assert Version("0.3.0") not in renderplan.specifier
+@@ -91,7 +91,7 @@ jobs:
+         run: |
+           python -m pip install --upgrade pip
+           python -m pip install \
+-            "numpy==1.24.0" "audiosig==0.1.12" "renderplan==0.2.1" \
++            "numpy==1.24.0" "audiosig==0.1.13" "renderplan==0.2.1" \
+             "utterplan==0.6.12" "voicerender==0.2.12" "pytest==8.0.0"
+           python -m pip install --no-deps -e .
+
+@@ -113,7 +113,7 @@ jobs:
+         run: |
+           python -m pip install --upgrade pip
+           python -m pip install \
+-            "numpy>=1.23" "audiosig>=0.1.12,<0.2" "renderplan>=0.2.1,<0.3" \
++            "numpy>=1.23" "audiosig>=0.1.13,<0.2" "renderplan>=0.2.1,<0.3" \
+             "utterplan>=0.6.12,<0.7" "voicerender>=0.2.12,<0.3" "pytest>=8"
+           python -m pip install --no-deps -e .
+
+diff --git a/README.md b/README.md
+index 64402c4..defff2b 100644
+--- a/README.md
++++ b/README.md
+@@ -26,6 +26,9 @@ Composer().to_wav(job, "final.wav")
+
+ AudioCompose delegates band-limited resampling, static WSOLA time/pitch processing, and `RatePitchEnvelope` DSP to AudioSig. The envelope API requires `audiosig>=0.1.9,<0.2`. Contiguous static `Tempo` and `PitchShift` operations remain fused unless a `Gain` or fade separates them. Each envelope is one complete AudioSig call. Numeric operation semantics and timeline mapping are the compatibility contract; exact PCM samples may change between AudioCompose or AudioSig versions.
+
++
++`RenderPlan` speech conditioning preserves tails by default. Its opt-in `remove_exact_zero_suffix` policy removes only exact-zero suffixes from non-all-zero clips and requires AudioSig `>=0.1.13,<0.2`.
++
+ ## Composition estimates and progress
+
+ `estimate_composition(job, sample_rate=None)` returns a deterministic `CompositionEstimate` before processing audio. It reports per-item and total output frames, duration, and an approximate frame-pass `total_work_units`; `unknown_items` contains zero-based item indexes whose source geometry is unavailable. If any item geometry is unknown, total frames, duration, and work remain unknown rather than being guessed. Work units account for source loading/integrity verification, grouped operations, resampling, fused item placement, optional complete-output loudness, and final output preparation. They are a planning metric—not seconds or a promise of CPU time—and the model may evolve.
+diff --git a/audiocompose/cli.py b/audiocompose/cli.py
+index fdef561..632fe34 100644
+--- a/audiocompose/cli.py
++++ b/audiocompose/cli.py
+@@ -103,6 +103,12 @@ def _parser() -> argparse.ArgumentParser:
+         default="segment_fallback",
+         help="partial-span emphasis policy (default: segment_fallback)",
+     )
++    compose_renderplan.add_argument(
++        "--terminal-padding-policy",
++        choices=("preserve", "remove_exact_zero_suffix"),
++        default="preserve",
++        help="terminal zero-suffix policy (default: preserve)",
++    )
+     compose_renderplan.add_argument(
+         "--save-audiojob", help="optional directory for saving the intermediate AudioJob"
+     )
+@@ -718,6 +724,7 @@ def main(argv: list[str] | None = None) -> int:
+                 output_policy=_output_policy_from_args(args),
+                 save_audiojob=args.save_audiojob,
+                 emphasis_policy=args.emphasis_policy,
++                terminal_padding_policy=args.terminal_padding_policy,
+                 on_progress=(
+                     progress_renderer.on_composition_progress
+                     if progress_renderer is not None and progress_renderer.enabled
+@@ -747,6 +754,7 @@ def main(argv: list[str] | None = None) -> int:
+                 "duration_seconds": api_result.duration_seconds,
+                 "timeline": timeline,
+                 "emphasis_policy": args.emphasis_policy,
++                "terminal_padding_policy": args.terminal_padding_policy,
+                 "runtime": dict(getattr(api_result, "runtime", {})),
+                 "diagnostics": diagnostics,
+             }
+diff --git a/audiocompose/integrations/renderplan.py b/audiocompose/integrations/renderplan.py
+index 662e4e2..106a8de 100644
+--- a/audiocompose/integrations/renderplan.py
++++ b/audiocompose/integrations/renderplan.py
+@@ -22,6 +22,8 @@ from ..operations import Gain
+ from ..sources import AudioBufferSource, AudioSource, RenderedAudioBuffer
+ from ..speech_boundaries import (
+     SPEECH_BOUNDARY_POLICY_ID,
++    TERMINAL_PADDING_POLICY_IDS,
++    TerminalPaddingPolicy,
+     condition_speech_tail,
+ )
+ from ..wav import read_wav, sha256_file, wav_info
+@@ -54,15 +56,20 @@ from .renderplan_metadata import (
+     AUDIOCOMPOSE_SPEECH_BOUNDARY_REMOVED_SECONDS,
+     AUDIOCOMPOSE_SPEECH_BOUNDARY_REMOVED_TAIL_CHECKED,
+     AUDIOCOMPOSE_SPEECH_BOUNDARY_REMOVED_TAIL_END_RMS,
++    AUDIOCOMPOSE_SPEECH_BOUNDARY_REMOVED_TAIL_EVIDENCE_STATUS,
+     AUDIOCOMPOSE_SPEECH_BOUNDARY_REMOVED_TAIL_HEAD_RMS,
+     AUDIOCOMPOSE_SPEECH_BOUNDARY_REMOVED_TAIL_VERIFIED,
+-    AUDIOCOMPOSE_SPEECH_BOUNDARY_REMOVED_TAIL_EVIDENCE_STATUS,
+     AUDIOCOMPOSE_SPEECH_BOUNDARY_SEARCH_EXHAUSTED,
+     AUDIOCOMPOSE_SPEECH_BOUNDARY_TAIL_ESTIMATE_CONFIRMED,
+     AUDIOCOMPOSE_SPEECH_BOUNDARY_TAIL_ESTIMATE_START_SAMPLE,
+     AUDIOCOMPOSE_SPEECH_BOUNDARY_TRIM_CONFIRMED,
+     AUDIOCOMPOSE_SPEECH_BOUNDARY_TRIM_END_SAMPLE,
+     AUDIOCOMPOSE_SPEECH_BOUNDARY_TRIM_SILENCE_START_SAMPLE,
++    AUDIOCOMPOSE_TERMINAL_PADDING_ALL_ZERO,
++    AUDIOCOMPOSE_TERMINAL_PADDING_POLICY,
++    AUDIOCOMPOSE_TERMINAL_PADDING_REMOVED,
++    AUDIOCOMPOSE_TERMINAL_PADDING_SUFFIX_FRAMES,
++    AUDIOCOMPOSE_TERMINAL_PADDING_SUFFIX_START_SAMPLE,
+     MANIFEST_CHANNELS,
+     MANIFEST_FRAMES,
+     MANIFEST_ID,
+@@ -432,6 +439,7 @@ def _materialize_speech(
+     verified_speech: _VerifiedSpeechArtifact | None,
+     rendered_audio: RenderedAudioBuffer | None,
+     emphasis_policy: Literal["segment_fallback", "strict"],
++    terminal_padding_policy: TerminalPaddingPolicy = "preserve",
+     control_ownership: _ValidatedControlOwnership | None = None,
+ ) -> AudioClip:
+     if (verified_speech is None) == (rendered_audio is None):
+@@ -480,7 +488,11 @@ def _materialize_speech(
+         metadata["renderplan.rendered_metadata"] = dict(rendered_audio.metadata)
+
+     try:
+-        conditioned, boundary = condition_speech_tail(raw_audio, sample_rate=sample_rate)
++        conditioned, boundary = condition_speech_tail(
++            raw_audio,
++            sample_rate=sample_rate,
++            terminal_padding_policy=terminal_padding_policy,
++        )
+     except Exception as exc:
+         raise HandoffValidationError(
+             f"speech {item.number}: cannot condition AudioCompose speech audio: {exc}"
+@@ -495,6 +507,13 @@ def _materialize_speech(
+     metadata.update(
+         {
+             AUDIOCOMPOSE_SPEECH_BOUNDARY_POLICY: boundary.policy,
++            AUDIOCOMPOSE_TERMINAL_PADDING_POLICY: boundary.padding_policy_id,
++            AUDIOCOMPOSE_TERMINAL_PADDING_SUFFIX_START_SAMPLE: (
++                boundary.padding_suffix_start_sample
++            ),
++            AUDIOCOMPOSE_TERMINAL_PADDING_SUFFIX_FRAMES: boundary.padding_suffix_frames,
++            AUDIOCOMPOSE_TERMINAL_PADDING_ALL_ZERO: boundary.padding_all_zero,
++            AUDIOCOMPOSE_TERMINAL_PADDING_REMOVED: boundary.padding_removed,
+             AUDIOCOMPOSE_SPEECH_BOUNDARY_INPUT_FRAMES: boundary.input_frames,
+             AUDIOCOMPOSE_SPEECH_BOUNDARY_OUTPUT_FRAMES: boundary.output_frames,
+             AUDIOCOMPOSE_SPEECH_BOUNDARY_REMOVED_FRAMES: boundary.removed_frames,
+@@ -662,6 +681,7 @@ def materialize_renderplan_job(
+     media_resolver: MediaResolver | None = None,
+     media_root: str | Path | None = None,
+     emphasis_policy: Literal["segment_fallback", "strict"] = "strict",
++    terminal_padding_policy: TerminalPaddingPolicy = "preserve",
+     _control_ownership: _ValidatedControlOwnership | None = None,
+ ) -> AudioJob:
+     """Materialize a persisted or in-memory RenderPlan as a generic AudioJob.
+@@ -672,6 +692,10 @@ def materialize_renderplan_job(
+     """
+     if emphasis_policy not in ("segment_fallback", "strict"):
+         raise HandoffValidationError("emphasis_policy must be 'segment_fallback' or 'strict'")
++    if terminal_padding_policy not in ("preserve", "remove_exact_zero_suffix"):
++        raise HandoffValidationError(
++            "terminal_padding_policy must be 'preserve' or 'remove_exact_zero_suffix'"
++        )
+     plan_id = _validate_contract(plan, manifest)
+     if _control_ownership is not None:
+         if not isinstance(_control_ownership, _ValidatedControlOwnership):
+@@ -741,6 +765,7 @@ def materialize_renderplan_job(
+                     rendered_speech[occurrence] if rendered_speech is not None else None
+                 ),
+                 emphasis_policy=emphasis_policy,
++                terminal_padding_policy=terminal_padding_policy,
+                 control_ownership=_control_ownership,
+             )
+             items.append(clip)
+@@ -768,6 +793,9 @@ def materialize_renderplan_job(
+         RENDERPLAN_PROFILE_ID: plan.render_profile_id,
+         AUDIOCOMPOSE_MATERIALIZER: "renderplan.v3",
+         AUDIOCOMPOSE_SPEECH_BOUNDARY_POLICY: SPEECH_BOUNDARY_POLICY_ID,
++        AUDIOCOMPOSE_TERMINAL_PADDING_POLICY: TERMINAL_PADDING_POLICY_IDS[
++            terminal_padding_policy
++        ],
+         AUDIOCOMPOSE_PAUSE_TAIL_CREDIT_POLICY_SOURCE: PAUSE_TAIL_CREDIT_POLICY_ID,
+     }
+     if manifest_id is not None:
+@@ -813,6 +841,7 @@ def load_and_materialize_renderplan_job(
+     media_resolver: MediaResolver | None = None,
+     media_root: str | Path | None = None,
+     emphasis_policy: Literal["segment_fallback", "strict"] = "strict",
++    terminal_padding_policy: TerminalPaddingPolicy = "preserve",
+ ) -> AudioJob:
+     """Load shared-contract TOML files and materialize them as an AudioJob."""
+     from renderplan import load_manifest, load_plan
+@@ -838,6 +867,7 @@ def load_and_materialize_renderplan_job(
+         media_resolver=media_resolver,
+         media_root=media_root,
+         emphasis_policy=emphasis_policy,
++        terminal_padding_policy=terminal_padding_policy,
+     )
+
+
+diff --git a/audiocompose/integrations/renderplan_metadata.py b/audiocompose/integrations/renderplan_metadata.py
+index de01a00..7ac5172 100644
+--- a/audiocompose/integrations/renderplan_metadata.py
++++ b/audiocompose/integrations/renderplan_metadata.py
+@@ -25,6 +25,13 @@ AUDIOCOMPOSE_MEDIA_METADATA = "audiocompose.media.metadata"
+ AUDIOCOMPOSE_MEDIA_IDENTITY = "audiocompose.media.identity"
+ AUDIOCOMPOSE_MATERIALIZER = "audiocompose.materializer"
+ AUDIOCOMPOSE_SPEECH_BOUNDARY_POLICY = "audiocompose.speech_boundary.policy"
++AUDIOCOMPOSE_TERMINAL_PADDING_POLICY = "audiocompose.terminal_padding.policy"
++AUDIOCOMPOSE_TERMINAL_PADDING_SUFFIX_START_SAMPLE = (
++    "audiocompose.terminal_padding.suffix_start_sample"
++)
++AUDIOCOMPOSE_TERMINAL_PADDING_SUFFIX_FRAMES = "audiocompose.terminal_padding.suffix_frames"
++AUDIOCOMPOSE_TERMINAL_PADDING_ALL_ZERO = "audiocompose.terminal_padding.all_zero"
++AUDIOCOMPOSE_TERMINAL_PADDING_REMOVED = "audiocompose.terminal_padding.removed"
+ AUDIOCOMPOSE_SPEECH_BOUNDARY_INPUT_FRAMES = "audiocompose.speech_boundary.input_frames"
+ AUDIOCOMPOSE_SPEECH_BOUNDARY_OUTPUT_FRAMES = "audiocompose.speech_boundary.output_frames"
+ AUDIOCOMPOSE_SPEECH_BOUNDARY_REMOVED_FRAMES = "audiocompose.speech_boundary.removed_frames"
+diff --git a/audiocompose/renderplan.py b/audiocompose/renderplan.py
+index 9b47c8f..df72cb9 100644
+--- a/audiocompose/renderplan.py
++++ b/audiocompose/renderplan.py
+@@ -17,6 +17,7 @@ from .integrations.renderplan import load_and_materialize_renderplan_job, materi
+ from .model import AudioJob, CompositionResult, OutputPolicy
+ from .progress import CompositionProgressCallback
+ from .sources import RenderedAudioBuffer
++from .speech_boundaries import TerminalPaddingPolicy
+ from .wav import _atomic_write_prepared_wav
+
+ EmphasisPolicy = Literal["segment_fallback", "strict"]
+@@ -34,6 +35,7 @@ class RenderPlanComposeRequest:
+     output_policy: OutputPolicy | None = None
+     save_audiojob: Path | None = None
+     emphasis_policy: EmphasisPolicy = "segment_fallback"
++    terminal_padding_policy: TerminalPaddingPolicy = "preserve"
+
+     def __post_init__(self) -> None:
+         for name in ("plan", "render_dir", "output"):
+@@ -142,6 +144,7 @@ def compose_renderplan_memory(
+     media_root: str | Path | None = None,
+     output_policy: OutputPolicy | None = None,
+     emphasis_policy: EmphasisPolicy = "segment_fallback",
++    terminal_padding_policy: TerminalPaddingPolicy = "preserve",
+     on_progress: CompositionProgressCallback | None = None,
+ ) -> RenderPlanMemoryComposeResult:
+     """Compose rendered speech buffers against a RenderPlan without writing files."""
+@@ -151,6 +154,7 @@ def compose_renderplan_memory(
+         media_root=media_root,
+         output_policy=output_policy,
+         emphasis_policy=emphasis_policy,
++        terminal_padding_policy=terminal_padding_policy,
+     )
+     composition = Composer().compose(job, on_progress=on_progress)
+     warnings = tuple(item.message for item in _emphasis_diagnostics(job))
+@@ -182,6 +186,7 @@ def compose_renderplan(
+     output_policy: OutputPolicy | None = None,
+     save_audiojob: str | Path | None = None,
+     emphasis_policy: EmphasisPolicy = "segment_fallback",
++    terminal_padding_policy: TerminalPaddingPolicy = "preserve",
+     on_progress: CompositionProgressCallback | None = None,
+ ) -> RenderPlanComposeResult: ...
+
+@@ -197,6 +202,7 @@ def compose_renderplan(
+     save_audiojob: str | Path | None = None,
+     emphasis_policy: EmphasisPolicy | None = None,
+     on_progress: CompositionProgressCallback | None = None,
++    terminal_padding_policy: TerminalPaddingPolicy | None = None,
+ ) -> RenderPlanComposeResult:
+     """Verify and compose a RenderPlan handoff into one atomically written WAV.
+
+@@ -217,6 +223,7 @@ def compose_renderplan(
+                 output_policy,
+                 save_audiojob,
+                 emphasis_policy,
++                terminal_padding_policy,
+             )
+         ):
+             raise TypeError("Pass either a RenderPlanComposeRequest or path arguments, not both")
+@@ -235,6 +242,11 @@ def compose_renderplan(
+             emphasis_policy=(
+                 emphasis_policy if emphasis_policy is not None else "segment_fallback"
+             ),
++            terminal_padding_policy=(
++                terminal_padding_policy
++                if terminal_padding_policy is not None
++                else "preserve"
++            ),
+         )
+
+     resolved_media_root = request.media_root
+@@ -250,6 +262,7 @@ def compose_renderplan(
+         output_policy=request.output_policy,
+         media_root=resolved_media_root,
+         emphasis_policy=request.emphasis_policy,
++        terminal_padding_policy=request.terminal_padding_policy,
+     )
+     runtime["materialization_seconds"] = time.perf_counter() - materialization_started
+     if request.save_audiojob is not None:
+diff --git a/audiocompose/speech_boundaries.py b/audiocompose/speech_boundaries.py
+index 7127859..efafd22 100644
+--- a/audiocompose/speech_boundaries.py
++++ b/audiocompose/speech_boundaries.py
+@@ -10,8 +10,13 @@ import numpy as np
+ from .errors import AudioValidationError
+ from .wav import _as_finite_mono_float32
+
+-SPEECH_BOUNDARY_POLICY_ID = "audiocompose.trailing-silence.v5"
++SPEECH_BOUNDARY_POLICY_ID = "audiocompose.trailing-silence.v6"
+
++TerminalPaddingPolicy = Literal["preserve", "remove_exact_zero_suffix"]
++TERMINAL_PADDING_POLICY_IDS: dict[TerminalPaddingPolicy, str] = {
++    "preserve": "audiocompose.terminal-padding.preserve.v1",
++    "remove_exact_zero_suffix": "audiocompose.terminal-padding.exact-zero-suffix.v1",
++}
+
+ @dataclass(frozen=True, slots=True)
+ class SpeechBoundaryConditioning:
+@@ -36,14 +41,20 @@ class SpeechBoundaryConditioning:
+     applied_keep_seconds: float
+     applied_floor_margin_db: float
+     search_exhausted: bool
++    padding_policy_id: str
++    padding_suffix_start_sample: int | None
++    padding_suffix_frames: int
++    padding_all_zero: bool | None
++    padding_removed: bool
+
+
+ def condition_speech_tail(
+     audio: np.ndarray,
+     *,
+     sample_rate: int,
++    terminal_padding_policy: TerminalPaddingPolicy = "preserve",
+ ) -> tuple[np.ndarray, SpeechBoundaryConditioning]:
+-    """Preserve the complete source when no reliable silence evidence exists.
++    """Preserve by default; optionally remove an exact-zero terminal suffix.
+
+     Detector confidence, amplitude ratios, and endpoint levels do not establish
+     that a terminal region contains no speech. Until a separately evaluated and
+@@ -52,19 +63,50 @@ def condition_speech_tail(
+     """
+     if isinstance(sample_rate, bool) or not isinstance(sample_rate, int) or sample_rate <= 0:
+         raise AudioValidationError("sample_rate must be a positive integer")
++    if terminal_padding_policy not in ("preserve", "remove_exact_zero_suffix"):
++        raise AudioValidationError(
++            "terminal_padding_policy must be 'preserve' or 'remove_exact_zero_suffix'"
++        )
+     source = _as_finite_mono_float32(audio, name="speech audio")
+     if source.size == 0:
+         raise AudioValidationError("speech audio must contain at least one frame")
+
+     input_frames = int(source.size)
+-    preserved = np.array(source, copy=True, order="C")
+-    return preserved, SpeechBoundaryConditioning(
++    padding_policy_id = TERMINAL_PADDING_POLICY_IDS[terminal_padding_policy]
++    padding_suffix_start_sample = None
++    padding_suffix_frames = 0
++    padding_all_zero = None
++    output_frames = input_frames
++    if terminal_padding_policy == "remove_exact_zero_suffix":
++        try:
++            from audiosig import analyze_terminal_padding
++        except ImportError as exc:
++            raise AudioValidationError(
++                "remove_exact_zero_suffix requires an AudioSig release with "
++                "analyze_terminal_padding"
++            ) from exc
++        raw_audio = np.asarray(audio)
++        analysis_audio = (
++            raw_audio
++            if raw_audio.dtype in (np.dtype(np.float32), np.dtype(np.float64))
++            else source
++        )
++        analysis = analyze_terminal_padding(analysis_audio)
++        padding_suffix_start_sample = analysis.suffix_start_sample
++        padding_suffix_frames = analysis.suffix_samples
++        padding_all_zero = analysis.all_zero
++        if analysis.suffix_samples and not analysis.all_zero:
++            output_frames = analysis.suffix_start_sample
++
++    conditioned = np.array(source[:output_frames], copy=True, order="C")
++    removed_frames = input_frames - output_frames
++    return conditioned, SpeechBoundaryConditioning(
+         policy=SPEECH_BOUNDARY_POLICY_ID,
+         input_frames=input_frames,
+-        output_frames=input_frames,
+-        removed_frames=0,
+-        removed_seconds=0.0,
+-        trim_end_sample=input_frames,
++        output_frames=output_frames,
++        removed_frames=removed_frames,
++        removed_seconds=removed_frames / sample_rate,
++        trim_end_sample=output_frames,
+         trim_confirmed=False,
+         trim_silence_start_sample=None,
+         tail_estimate_confirmed=False,
+@@ -80,4 +122,9 @@ def condition_speech_tail(
+         applied_keep_seconds=0.0,
+         applied_floor_margin_db=0.0,
+         search_exhausted=False,
++        padding_policy_id=padding_policy_id,
++        padding_suffix_start_sample=padding_suffix_start_sample,
++        padding_suffix_frames=padding_suffix_frames,
++        padding_all_zero=padding_all_zero,
++        padding_removed=removed_frames > 0,
+     )
+diff --git a/pyproject.toml b/pyproject.toml
+index 8d054ec..0298a10 100644
+--- a/pyproject.toml
++++ b/pyproject.toml
+@@ -11,7 +11,7 @@ license = {file = "LICENSE"}
+ authors = [{name = "AudioCompose contributors"}]
+ dependencies = [
+   "numpy>=1.23",
+-  "audiosig>=0.1.12,<0.2",
++  "audiosig>=0.1.13,<0.2",
+   "renderplan>=0.2.1,<0.3",
+ ]
+ keywords = ["audio", "composition", "wav", "dsp"]
+diff --git a/tests/conftest.py b/tests/conftest.py
+new file mode 100644
+index 0000000..75cf898
+--- /dev/null
++++ b/tests/conftest.py
+@@ -0,0 +1,29 @@
++from __future__ import annotations
++
++from types import SimpleNamespace
++
++import numpy as np
++import pytest
++
++
++@pytest.fixture
++def exact_zero_padding_api(monkeypatch):
++    import audiosig
++
++    def analyze_terminal_padding(audio: np.ndarray, *, axis: int = -1):
++        values = np.asarray(audio)
++        if axis not in (-1, 0) or values.ndim != 1:
++            raise ValueError("test analyzer supports mono audio only")
++        suffix_start = len(values)
++        while suffix_start > 0 and values[suffix_start - 1] == 0:
++            suffix_start -= 1
++        return SimpleNamespace(
++            suffix_start_sample=suffix_start,
++            suffix_samples=len(values) - suffix_start,
++            all_zero=bool(np.all(values == 0)),
++        )
++
++    if not hasattr(audiosig, "analyze_terminal_padding"):
++        monkeypatch.setattr(
++            audiosig, "analyze_terminal_padding", analyze_terminal_padding, raising=False
++        )
+diff --git a/tests/test_compose_renderplan_api.py b/tests/test_compose_renderplan_api.py
+index 6e63430..9f34f0b 100644
+--- a/tests/test_compose_renderplan_api.py
++++ b/tests/test_compose_renderplan_api.py
+@@ -337,7 +337,7 @@ def test_api_matches_cli_json_essentials(tmp_path, capsys):
+     assert response["diagnostics"] == []
+
+
+-def test_package_root_exports_api_and_request_object_is_supported(tmp_path):
++def test_package_root_exports_api_and_request_object_is_supported(tmp_path, exact_zero_padding_api):
+     assert audiocompose.RenderPlanComposeRequest.__module__ == "audiocompose.renderplan"
+     assert "compose_renderplan" in audiocompose.__all__
+     assert "RenderPlanComposeRequest" in audiocompose.__all__
+@@ -353,11 +353,17 @@ def test_package_root_exports_api_and_request_object_is_supported(tmp_path):
+         render_dir=render_dir,
+         output=tmp_path / "request.wav",
+         output_policy=OutputPolicy(sample_rate=16_000),
++        save_audiojob=tmp_path / "request.audiojob",
++        terminal_padding_policy="remove_exact_zero_suffix",
+     )
+     result = audiocompose.compose_renderplan(request)
+     assert result.output == request.output
+     assert result.frames == 32
+
++    saved_job = AudioJob.load(request.save_audiojob)
++    assert saved_job.source["audiocompose.terminal_padding.policy"] == (
++        "audiocompose.terminal-padding.exact-zero-suffix.v1"
++    )
+
+ def test_cli_handler_calls_public_compose_function(monkeypatch, tmp_path, capsys):
+     diagnostic = CompositionDiagnostic(
+@@ -392,6 +398,8 @@ def test_cli_handler_calls_public_compose_function(monkeypatch, tmp_path, capsys
+                 str(tmp_path / "renders"),
+                 "--output",
+                 str(tmp_path / "cli.wav"),
++                "--terminal-padding-policy",
++                "remove_exact_zero_suffix",
+                 "--json",
+             ]
+         )
+@@ -404,6 +412,7 @@ def test_cli_handler_calls_public_compose_function(monkeypatch, tmp_path, capsys
+     assert calls[0][1]["render_dir"] == str(tmp_path / "renders")
+     assert calls[0][1]["output"] == str(tmp_path / "cli.wav")
+     assert isinstance(calls[0][1]["output_policy"], OutputPolicy)
++    assert calls[0][1]["terminal_padding_policy"] == "remove_exact_zero_suffix"
+     assert response["plan_id"] == api_result.plan_id
+     assert response["diagnostics"] == [
+         {
+@@ -569,3 +578,22 @@ def test_memory_composition_accepts_say_as_and_exposes_producer_handoff():
+             "handoff": "in-memory",
+         }
+     ]
++
++
++
++def test_memory_composition_supports_terminal_padding_policy(exact_zero_padding_api) -> None:
++    speech = _speech()
++    plan = _plan(speech)
++    audio = np.array([0.5, 0.5, 0.0, 0.0], dtype=np.float32)
++    occurrence = (speech.number, speech.segment_id or speech.computed_id())
++    rendered = RenderedAudioBuffer(audio, 1_000)
++
++    result = audiocompose.compose_renderplan_memory(
++        plan,
++        {occurrence: rendered},
++        output_policy=OutputPolicy(sample_rate=1_000),
++        terminal_padding_policy="remove_exact_zero_suffix",
++    )
++
++    assert len(result.audio) == 2
++    assert result.timeline[0]["end_sample"] == 2
+diff --git a/tests/test_renderplan_materialization.py b/tests/test_renderplan_materialization.py
+index 2d86ab8..1f7a487 100644
+--- a/tests/test_renderplan_materialization.py
++++ b/tests/test_renderplan_materialization.py
+@@ -1112,7 +1112,7 @@ def test_producer_stack_is_an_optional_extra_not_a_base_dependency():
+     extra_dependencies = project["project"]["optional-dependencies"]["voicerender"]
+
+     assert any(item.startswith("renderplan>=0.2.1,<0.3") for item in base_dependencies)
+-    assert any(item.startswith("audiosig>=0.1.12,<0.2") for item in base_dependencies)
++    assert any(item.startswith("audiosig>=0.1.13,<0.2") for item in base_dependencies)
+     assert not any(
+         item.lower().startswith(("voicerender", "utterplan")) for item in base_dependencies
+     )
+@@ -1181,7 +1181,7 @@ def test_persisted_and_memory_speech_preserve_unverified_tail_samples(
+     np.testing.assert_array_equal(persisted_audio, audio)
+     assert persisted_clip.metadata["render_manifest.frames"] == 900
+     assert persisted_clip.metadata[AUDIOCOMPOSE_SPEECH_BOUNDARY_POLICY] == (
+-        "audiocompose.trailing-silence.v5"
++        "audiocompose.trailing-silence.v6"
+     )
+     assert persisted_clip.metadata[AUDIOCOMPOSE_SPEECH_BOUNDARY_INPUT_FRAMES] == 900
+     assert persisted_clip.metadata[AUDIOCOMPOSE_SPEECH_BOUNDARY_OUTPUT_FRAMES] == 900
+@@ -1339,7 +1339,7 @@ def test_policy_and_materializer_versions_change_audiojob_identity(
+     original = materialize_renderplan_job(plan, manifest, render_dir=tmp_path)
+     assert original.source[AUDIOCOMPOSE_MATERIALIZER] == "renderplan.v3"
+     assert original.source[AUDIOCOMPOSE_SPEECH_BOUNDARY_POLICY] == (
+-        "audiocompose.trailing-silence.v5"
++        "audiocompose.trailing-silence.v6"
+     )
+     assert original.source[AUDIOCOMPOSE_PAUSE_TAIL_CREDIT_POLICY_SOURCE] == (
+         "audiocompose.pause-tail-credit.v2"
+@@ -1667,3 +1667,76 @@ def test_external_audio_with_silence_is_not_speech_conditioned(tmp_path: Path) -
+     assert resolved_rate == sample_rate
+     assert len(resolved_audio) == len(media_audio) == 900
+     np.testing.assert_array_equal(resolved_audio, media_audio)
++
++
++
++def test_exact_zero_suffix_opt_in_keeps_pause_separate_and_records_policy(
++    tmp_path: Path, exact_zero_padding_api
++) -> None:
++    from audiocompose.integrations.renderplan_metadata import (
++        AUDIOCOMPOSE_TERMINAL_PADDING_ALL_ZERO,
++        AUDIOCOMPOSE_TERMINAL_PADDING_POLICY,
++        AUDIOCOMPOSE_TERMINAL_PADDING_REMOVED,
++        AUDIOCOMPOSE_TERMINAL_PADDING_SUFFIX_FRAMES,
++        AUDIOCOMPOSE_TERMINAL_PADDING_SUFFIX_START_SAMPLE,
++    )
++
++    sample_rate = 1_000
++    speech = _speech()
++    pause = PauseItem(duration_ms=500, reason="sentence").with_identity()
++    plan = _plan(speech, pause)
++    audio = np.concatenate((np.full(200, 0.5, dtype=np.float32), np.zeros(400, dtype=np.float32)))
++    occurrence = (speech.number, speech.segment_id or speech.computed_id())
++
++    job = materialize_renderplan_job(
++        plan,
++        rendered_speech={occurrence: RenderedAudioBuffer(audio, sample_rate)},
++        output_policy=OutputPolicy(sample_rate=sample_rate),
++        terminal_padding_policy="remove_exact_zero_suffix",
++    )
++
++    clip, silence = job.items
++    assert isinstance(clip, AudioClip)
++    conditioned, conditioned_rate = clip.source.load()
++    assert conditioned_rate == sample_rate
++    np.testing.assert_array_equal(conditioned, audio[:200])
++    assert clip.metadata[AUDIOCOMPOSE_TERMINAL_PADDING_POLICY] == (
++        "audiocompose.terminal-padding.exact-zero-suffix.v1"
++    )
++    assert clip.metadata[AUDIOCOMPOSE_TERMINAL_PADDING_SUFFIX_START_SAMPLE] == 200
++    assert clip.metadata[AUDIOCOMPOSE_TERMINAL_PADDING_SUFFIX_FRAMES] == 400
++    assert clip.metadata[AUDIOCOMPOSE_TERMINAL_PADDING_ALL_ZERO] is False
++    assert clip.metadata[AUDIOCOMPOSE_TERMINAL_PADDING_REMOVED] is True
++    assert clip.metadata["audiocompose.speech_boundary.removed_frames"] == 400
++    assert clip.metadata["audiocompose.speech_boundary.trim_confirmed"] is False
++    assert isinstance(silence, Silence)
++    assert silence.seconds == 0.5
++    assert silence.metadata["audiocompose.pause.estimated_preceding_tail_seconds"] == 0
++    assert silence.metadata["audiocompose.pause.applied_tail_credit_seconds"] == 0
++    assert job.source[AUDIOCOMPOSE_TERMINAL_PADDING_POLICY] == (
++        "audiocompose.terminal-padding.exact-zero-suffix.v1"
++    )
++
++    restored = AudioJob.load(job.save(tmp_path / "exact-zero.audiojob"))
++    assert restored.source[AUDIOCOMPOSE_TERMINAL_PADDING_POLICY] == (
++        "audiocompose.terminal-padding.exact-zero-suffix.v1"
++    )
++
++
++def test_exact_zero_suffix_opt_in_revalidates_word_timing_starts(exact_zero_padding_api) -> None:
++    speech = _speech()
++    plan = _plan(speech)
++    audio = np.array([0.5, 0.5, 0.0, 0.0], dtype=np.float32)
++    occurrence = (speech.number, speech.segment_id or speech.computed_id())
++    rendered = RenderedAudioBuffer(
++        audio,
++        1_000,
++        word_timings=({"word": "Hello", "start_sample": 3},),
++    )
++
++    with pytest.raises(HandoffValidationError, match="conditioned endpoint 2"):
++        materialize_renderplan_job(
++            plan,
++            rendered_speech={occurrence: rendered},
++            terminal_padding_policy="remove_exact_zero_suffix",
++        )
+diff --git a/tests/test_speech_boundaries.py b/tests/test_speech_boundaries.py
+index b07a3ef..d303a5f 100644
+--- a/tests/test_speech_boundaries.py
++++ b/tests/test_speech_boundaries.py
+@@ -275,3 +275,65 @@ def test_equal_endpoint_levels_cannot_hide_speech_in_removed_region(monkeypatch)
+     assert result.removed_frames == 0
+     assert result.removed_tail_verified is False
+     assert result.estimated_tail_frames == 0
++
++
++
++def test_exact_zero_suffix_policy_removes_suffix_and_records_metadata(
++    exact_zero_padding_api,
++) -> None:
++    audio = np.array([0.5, 0.25, 0.0, -0.0, 0.0], dtype=np.float32)
++
++    conditioned, result = condition_speech_tail(
++        audio,
++        sample_rate=1_000,
++        terminal_padding_policy="remove_exact_zero_suffix",
++    )
++
++    np.testing.assert_array_equal(conditioned, audio[:2])
++    assert result.input_frames == 5
++    assert result.output_frames == 2
++    assert result.removed_frames == 3
++    assert result.removed_seconds == 0.003
++    assert result.padding_suffix_start_sample == 2
++    assert result.padding_suffix_frames == 3
++    assert result.padding_all_zero is False
++    assert result.padding_removed is True
++    assert result.trim_confirmed is False
++    assert result.estimated_tail_frames == 0
++
++
++def test_exact_zero_suffix_policy_keeps_all_zero_clip(exact_zero_padding_api) -> None:
++    audio = np.zeros(5, dtype=np.float32)
++
++    conditioned, result = condition_speech_tail(
++        audio,
++        sample_rate=1_000,
++        terminal_padding_policy="remove_exact_zero_suffix",
++    )
++
++    np.testing.assert_array_equal(conditioned, audio)
++    assert result.output_frames == 5
++    assert result.removed_frames == 0
++    assert result.padding_suffix_start_sample == 0
++    assert result.padding_suffix_frames == 5
++    assert result.padding_all_zero is True
++    assert result.padding_removed is False
++
++
++def test_exact_zero_suffix_policy_preserves_float64_subnormal_sample(
++    exact_zero_padding_api,
++) -> None:
++    subnormal = np.nextafter(np.float64(0), np.float64(1))
++    audio = np.array([0.5, subnormal, 0.0], dtype=np.float64)
++
++    conditioned, result = condition_speech_tail(
++        audio,
++        sample_rate=1_000,
++        terminal_padding_policy="remove_exact_zero_suffix",
++    )
++
++    assert len(conditioned) == 2
++    assert result.padding_suffix_start_sample == 2
++    assert result.padding_suffix_frames == 1
++    assert result.padding_all_zero is False
++    assert result.removed_frames == 1

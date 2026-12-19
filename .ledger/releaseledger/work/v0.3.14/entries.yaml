@@ -1,0 +1,31 @@
+schema: releaseledger.entry-batch.v1
+operation: create
+schema_version: 1
+object_type: release_entry_batch
+release_version: v0.3.14
+git_base_ref: a5d913f175c9c1831472a856e95463f4dc4d3308
+git_base_sha: a5d913f175c9c1831472a856e95463f4dc4d3308
+git_head_ref: 2974940cb942d8c0cd333a9436464db8d94dcbbd
+git_head_sha: 2974940cb942d8c0cd333a9436464db8d94dcbbd
+git_object_format: sha1
+include_merges: nontrivial
+entries:
+  - kind: changed
+    summary: Changed speech padding to retain verified exact-zero tails and credit eligible pauses
+    status: accepted
+    source_refs:
+      - git:f1916e96afa6fd5910f19692f441d4711aab4967
+      - git:4e10077dd1b55560fa16185e431d3f049d75a76e
+      - git:d0fa2f2d2eb4da03d278b147ab25fb9e855f5821
+    paths:
+      [
+        README.md,
+        audiocompose/speech_boundaries.py,
+        audiocompose/integrations/renderplan.py,
+      ]
+  - kind: fixed
+    summary: Fixed Python 3.10 support by installing the TOML parser backport
+    status: accepted
+    source_refs:
+      - git:2974940cb942d8c0cd333a9436464db8d94dcbbd
+    paths: [pyproject.toml]

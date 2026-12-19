@@ -1,0 +1,182 @@
+schema_version: 1
+object_type: commit_audit_sheet
+versioning:
+  schema_version: 1
+  revision: 3
+release_version: v0.3.14
+git_base_ref: v0.3.13
+git_base_sha: a5d913f175c9c1831472a856e95463f4dc4d3308
+git_head_ref: HEAD
+git_head_sha: 2974940cb942d8c0cd333a9436464db8d94dcbbd
+git_range: a5d913f175c9c1831472a856e95463f4dc4d3308..2974940cb942d8c0cd333a9436464db8d94dcbbd
+commit_count: 5
+rows:
+  - sha: a774b0a4700c56cf3434d09f6dfeba192a6e526f
+    source_ref: git:a774b0a4700c56cf3434d09f6dfeba192a6e526f
+    short_sha: a774b0a
+    changed_paths:
+      - .ledger/ledger.toml
+      - .ledger/verdictledger/.ledger-project.toml
+      - .ledger/verdictledger/config.toml
+      - README.md
+      - audiocompose/integrations/renderplan.py
+      - audiocompose/integrations/renderplan_metadata.py
+      - audiocompose/speech_boundaries.py
+      - tests/test_renderplan_materialization.py
+      - tests/test_speech_boundaries.py
+    stats:
+      files_changed: 9
+      insertions: 308
+      deletions: 34
+    inspected: true
+    inspected_paths:
+      - README.md
+      - audiocompose/integrations/renderplan_metadata.py
+    observed_behavior:
+      Introduced a guarded candidate search for speech tail trimming,
+      subsequently replaced by frame preservation.
+    public_impact: none
+    decision: rejected
+    stale: false
+    evidence_subject: "feat: solution to early cut"
+    notes: Superseded by later changes in this release.
+  - sha: f1916e96afa6fd5910f19692f441d4711aab4967
+    source_ref: git:f1916e96afa6fd5910f19692f441d4711aab4967
+    short_sha: f1916e9
+    changed_paths:
+      - .ledger/ledger.toml
+      - .ledger/planledger/.ledger-project.toml
+      - .ledger/planledger/config.toml
+      - README.md
+      - audiocompose/integrations/renderplan.py
+      - audiocompose/integrations/renderplan_metadata.py
+      - audiocompose/integrations/voicerender.py
+      - audiocompose/sources.py
+      - audiocompose/speech_boundaries.py
+      - tests/test_contracts_v1.py
+      - tests/test_renderplan_materialization.py
+      - tests/test_speech_boundaries.py
+      - tests/test_voicerender_materialization.py
+    stats:
+      files_changed: 13
+      insertions: 331
+      deletions: 348
+    inspected: true
+    inspected_paths:
+      - README.md
+    observed_behavior:
+      Changed speech conditioning to preserve input frames and generate
+      full pauses, subsequently refined by verified exact-zero handling.
+    public_impact: public
+    decision: grouped
+    stale: false
+    evidence_subject: "feat: improved silence cut"
+    target_entry_key: padding
+    target_entry_id: entry-0001
+  - sha: 4e10077dd1b55560fa16185e431d3f049d75a76e
+    source_ref: git:4e10077dd1b55560fa16185e431d3f049d75a76e
+    short_sha: 4e10077
+    changed_paths:
+      - .github/workflows/python-publish.yml
+      - .github/workflows/tests.yml
+      - README.md
+      - audiocompose/cli.py
+      - audiocompose/integrations/renderplan.py
+      - audiocompose/integrations/renderplan_metadata.py
+      - audiocompose/renderplan.py
+      - audiocompose/speech_boundaries.py
+      - pyproject.toml
+      - tests/conftest.py
+      - tests/test_compose_renderplan_api.py
+      - tests/test_renderplan_materialization.py
+      - tests/test_speech_boundaries.py
+    stats:
+      files_changed: 13
+      insertions: 321
+      deletions: 21
+    inspected: true
+    inspected_paths:
+      - README.md
+      - pyproject.toml
+    observed_behavior:
+      Required AudioSig 0.1.13 or later and added an exact-zero suffix
+      removal policy.
+    public_impact: public
+    decision: grouped
+    stale: false
+    evidence_subject: "feat: adapt to audiosig changes and raise floor to 0.1.13"
+    target_entry_key: padding
+    target_entry_id: entry-0001
+  - sha: d0fa2f2d2eb4da03d278b147ab25fb9e855f5821
+    source_ref: git:d0fa2f2d2eb4da03d278b147ab25fb9e855f5821
+    short_sha: d0fa2f2
+    changed_paths:
+      - .ledger/conceptledger/.ledger-project.toml
+      - .ledger/conceptledger/config.toml
+      - .ledger/ledger.toml
+      - README.md
+      - audiocompose/book.py
+      - audiocompose/bundle.py
+      - audiocompose/bundle_batch.py
+      - audiocompose/cli.py
+      - audiocompose/document.py
+      - audiocompose/integrations/renderplan.py
+      - audiocompose/integrations/renderplan_metadata.py
+      - audiocompose/integrations/voicerender.py
+      - audiocompose/renderplan.py
+      - audiocompose/sources.py
+      - audiocompose/speech_boundaries.py
+      - audiocompose/variants.py
+      - docs/architecture.md
+      - docs/index.md
+      - docs/verified-padding-release-gates.md
+      - tests/test_bundle_batch_compose.py
+      - tests/test_cli.py
+      - tests/test_compose_book.py
+      - tests/test_compose_document.py
+      - tests/test_compose_renderplan_api.py
+      - tests/test_renderplan_materialization.py
+      - tests/test_speech_boundaries.py
+      - tests/test_variants.py
+    stats:
+      files_changed: 27
+      insertions: 1491
+      deletions: 96
+    inspected: true
+    inspected_paths:
+      - README.md
+      - docs/index.md
+    observed_behavior:
+      Default conditioning retains up to 150 ms of verified exact-zero
+      suffix and credits eligible adjacent pauses; policy changes invalidate stale outputs.
+    public_impact: public
+    decision: accepted
+    stale: false
+    evidence_subject: "feat: improve pause detection"
+    target_entry_key: padding
+    target_entry_id: entry-0001
+  - sha: 2974940cb942d8c0cd333a9436464db8d94dcbbd
+    source_ref: git:2974940cb942d8c0cd333a9436464db8d94dcbbd
+    short_sha: "2974940"
+    changed_paths:
+      - pyproject.toml
+      - tests/test_bundle_batch_compose.py
+      - tests/test_compose_book.py
+    stats:
+      files_changed: 3
+      insertions: 13
+      deletions: 3
+    inspected: true
+    inspected_paths:
+      - pyproject.toml
+      - tests/test_bundle_batch_compose.py
+      - tests/test_compose_book.py
+    observed_behavior:
+      Installs tomli on Python 3.10 and uses it when the standard TOML
+      parser is unavailable.
+    public_impact: public
+    decision: accepted
+    stale: false
+    evidence_subject: "chore: fix  dep"
+    target_entry_key: tomli
+    target_entry_id: entry-0002

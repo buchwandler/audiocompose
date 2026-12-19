@@ -1,0 +1,61 @@
+ pyproject.toml                     |  1 +
+ tests/test_bundle_batch_compose.py | 10 ++++++++--
+ tests/test_compose_book.py         |  5 ++++-
+ 3 files changed, 13 insertions(+), 3 deletions(-)
+
+diff --git a/pyproject.toml b/pyproject.toml
+index 0298a10..d6a14ec 100644
+--- a/pyproject.toml
++++ b/pyproject.toml
+@@ -11,6 +11,7 @@ license = {file = "LICENSE"}
+ authors = [{name = "AudioCompose contributors"}]
+ dependencies = [
+   "numpy>=1.23",
++  "tomli>=2; python_version < '3.11'",
+   "audiosig>=0.1.13,<0.2",
+   "renderplan>=0.2.1,<0.3",
+ ]
+diff --git a/tests/test_bundle_batch_compose.py b/tests/test_bundle_batch_compose.py
+index e643792..9d8b543 100644
+--- a/tests/test_bundle_batch_compose.py
++++ b/tests/test_bundle_batch_compose.py
+@@ -150,7 +150,10 @@ def test_bundle_batch_forwards_terminal_padding_policy(tmp_path: Path, monkeypat
+
+
+ def test_batch_readiness_tracks_terminal_padding_policy(tmp_path: Path) -> None:
+-    import tomllib
++    try:
++        import tomllib
++    except ModuleNotFoundError:
++        import tomli as tomllib
+
+     workspace, variant = two_chapter_book(tmp_path)
+     initial = compose_bundle_batch(workspace, chapters="5", terminal_padding_policy="preserve")
+@@ -791,7 +794,10 @@ def test_batch_compose_resumes_matching_outputs_with_oversized_voice_report(
+         resumed.variants[0].render_warning or ""
+     )
+     compose_report = workspace / "audiocompose" / variant / "compose-report.toml"
+-    import tomllib
++    try:
++        import tomllib
++    except ModuleNotFoundError:
++        import tomli as tomllib
+
+     report_items = {
+         item["id"]: item for item in tomllib.loads(compose_report.read_text()).get("item", [])
+diff --git a/tests/test_compose_book.py b/tests/test_compose_book.py
+index 5714502..28028ad 100644
+--- a/tests/test_compose_book.py
++++ b/tests/test_compose_book.py
+@@ -324,7 +324,10 @@ def test_book_propagates_terminal_padding_policy_to_report_job_and_wav(tmp_path,
+
+
+ def test_scoped_policy_change_preserves_unselected_book_output(tmp_path):
+-    import tomllib
++    try:
++        import tomllib
++    except ModuleNotFoundError:
++        import tomli as tomllib
+
+     from audiocompose import OutputPolicy, compose_book
+     from audiocompose.variants import list_bundle_variants

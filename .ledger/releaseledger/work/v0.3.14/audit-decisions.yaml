@@ -1,0 +1,42 @@
+rows:
+  - sha: a774b0a4700c56cf3434d09f6dfeba192a6e526f
+    inspected: true
+    inspected_paths:
+      [README.md, audiocompose/integrations/renderplan_metadata.py]
+    observed_behavior: Introduced a guarded candidate search for speech tail trimming, subsequently replaced by frame preservation.
+    public_impact: none
+    decision: rejected
+    notes: Superseded by later changes in this release.
+  - sha: f1916e96afa6fd5910f19692f441d4711aab4967
+    inspected: true
+    inspected_paths: [README.md]
+    observed_behavior: Changed speech conditioning to preserve input frames and generate full pauses, subsequently refined by verified exact-zero handling.
+    public_impact: public
+    decision: grouped
+    target_entry_key: padding
+  - sha: 4e10077dd1b55560fa16185e431d3f049d75a76e
+    inspected: true
+    inspected_paths: [README.md, pyproject.toml]
+    observed_behavior: Required AudioSig 0.1.13 or later and added an exact-zero suffix removal policy.
+    public_impact: public
+    decision: grouped
+    target_entry_key: padding
+  - sha: d0fa2f2d2eb4da03d278b147ab25fb9e855f5821
+    inspected: true
+    inspected_paths: [README.md, docs/index.md]
+    observed_behavior: Default conditioning retains up to 150 ms of verified exact-zero suffix and credits eligible adjacent pauses; policy changes invalidate stale outputs.
+    public_impact: public
+    decision: accepted
+    target_entry_key: padding
+  - sha: 2974940cb942d8c0cd333a9436464db8d94dcbbd
+    inspected: true
+    inspected_paths:
+      [
+        pyproject.toml,
+        tests/test_bundle_batch_compose.py,
+        tests/test_compose_book.py,
+      ]
+    observed_behavior: Installs tomli on Python 3.10 and uses it when the standard TOML parser is unavailable.
+    public_impact: public
+    decision: accepted
+    target_entry_key: tomli

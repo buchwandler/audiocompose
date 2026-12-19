@@ -1,0 +1,522 @@
+ .ledger/ledger.toml                              |   7 +
+ .ledger/verdictledger/.ledger-project.toml       |   6 +
+ .ledger/verdictledger/config.toml                |   6 +
+ README.md                                        |   2 +-
+ audiocompose/integrations/renderplan.py          |  18 +++
+ audiocompose/integrations/renderplan_metadata.py |  24 +++
+ audiocompose/speech_boundaries.py                | 181 +++++++++++++++++++----
+ tests/test_renderplan_materialization.py         |   7 +-
+ tests/test_speech_boundaries.py                  |  91 ++++++++++++
+ 9 files changed, 308 insertions(+), 34 deletions(-)
+
+diff --git a/.ledger/ledger.toml b/.ledger/ledger.toml
+index 968b4c2..3945266 100644
+--- a/.ledger/ledger.toml
++++ b/.ledger/ledger.toml
+@@ -22,3 +22,10 @@ storage = "project"
+
+ [ledgers.releaseledger.mounts.indexes]
+ storage = "cache"
++
++[ledgers.verdictledger.mounts.data]
++storage = "external"
++root = "../ledger"
++
++[ledgers.verdictledger.mounts.cache]
++storage = "cache"
+diff --git a/.ledger/verdictledger/.ledger-project.toml b/.ledger/verdictledger/.ledger-project.toml
+new file mode 100644
+index 0000000..af68487
+--- /dev/null
++++ b/.ledger/verdictledger/.ledger-project.toml
+@@ -0,0 +1,6 @@
++schema_version = 1
++layout_version = 3
++project_uuid = "585f9250-92fc-4d44-ad79-7dadf29c2c66"
++tool = "verdictledger"
++mount = "config"
++storage = "project"
+diff --git a/.ledger/verdictledger/config.toml b/.ledger/verdictledger/config.toml
+new file mode 100644
+index 0000000..b25da7e
+--- /dev/null
++++ b/.ledger/verdictledger/config.toml
+@@ -0,0 +1,6 @@
++# Project-local verdictledger configuration.
++config_version = 1
++
++[ledger]
++code = "vl"
++name = "verdictledger"
+diff --git a/README.md b/README.md
+index 20460e1..1620638 100644
+--- a/README.md
++++ b/README.md
+@@ -132,7 +132,7 @@ RenderPlan `emphasis` controls are realized after synthesis as bounded relative
+ `compose_renderplan_memory` accepts a `RenderedAudioBuffer` as completed producer-rendered speech for one exact RenderPlan occurrence. On this trusted in-memory path, AudioCompose continues to realize `emphasis`; every other structurally valid speech control is marked upstream-producer-owned and is not interpreted as an AudioCompose operation. The `renderplan.upstream_realized_controls` provenance and in-memory result timeline record this ownership/handoff disposition, not proof that AudioCompose verified acoustic or semantic correctness. Generic persisted WAV handoffs without validated producer evidence remain fail-closed for non-AudioCompose controls.
+ The adapter follows `RenderPlan.flow` in order. A `PauseItem` duration is the target total gap, including when it is zero. If a pause immediately follows conditioned synthesized speech, confirmed estimated terminal padding retained in that speech clip may satisfy up to 150 ms of the target; AudioCompose materializes only the deficit as new `Silence`. Unconfirmed tails receive no credit, and speech is never shortened further to meet a shorter target. Pauses without immediately preceding synthesized speech, including pauses after external `AudioItem` media, use the full target. `PausePolicy` resolves its target before compensation. Target, estimated tail, applied credit, and generated duration remain separate provenance metadata. Source spans are retained as opaque provenance, not fabricated sample-aligned `AudioSpan` values. The Composer's normal seconds-to-samples behavior and output policy still apply.
+
+-For synthesized RenderPlan `SpeechItem` sources, AudioCompose uses AudioSig's conservative terminal-padding analysis and explicitly retains the 150 ms speech-tail reserve. A separate non-destructive analysis estimates the floor-like tail remaining after conditioning; unconfirmed estimates contribute zero and never remove samples. Persisted and in-memory speech use the same boundary policy, while leading audio and upstream VoiceRender WAVs, hashes, and raw word timings remain unchanged. Speech-local operations and resampling apply to the conditioned clip. Generic `AudioItem` media is not boundary-conditioned or credited toward a following pause.
++For synthesized RenderPlan `SpeechItem` sources, AudioCompose uses AudioSig's conservative terminal-padding analysis and explicitly retains the 150 ms speech-tail reserve. A separate non-destructive analysis estimates the floor-like tail remaining after conditioning; unconfirmed estimates contribute zero and never remove samples. A removed-tail verification then gates every candidate trim before it is applied: the removed region must be silence-like at both ends (its head no louder than its end within a 6 dB margin). A confirmed trim whose removed region is louder at its head than at its end moves to the next, more conservative candidate on a bounded threshold ladder (retained-tail reserve 150-300 ms, then floor margin 4-2 dB), and the first passing candidate is applied. When no candidate passes the ladder, the full source is preserved and the tail estimate fails closed to zero. Persisted and in-memory speech use the same boundary policy, while leading audio and upstream VoiceRender WAVs, hashes, and raw word timings remain unchanged. Speech-local operations and resampling apply to the conditioned clip. Generic `AudioItem` media is not boundary-conditioned or credited toward a following pause.
+
+ ### Public single-document Python API
+
+diff --git a/audiocompose/integrations/renderplan.py b/audiocompose/integrations/renderplan.py
+index 9959428..f2cfbc2 100644
+--- a/audiocompose/integrations/renderplan.py
++++ b/audiocompose/integrations/renderplan.py
+@@ -43,6 +43,9 @@ from .renderplan_metadata import (
+     AUDIOCOMPOSE_PAUSE_TAIL_CREDIT_POLICY,
+     AUDIOCOMPOSE_PAUSE_TAIL_CREDIT_POLICY_SOURCE,
+     AUDIOCOMPOSE_PAUSE_TARGET_SECONDS,
++    AUDIOCOMPOSE_SPEECH_BOUNDARY_APPLIED_FLOOR_MARGIN_DB,
++    AUDIOCOMPOSE_SPEECH_BOUNDARY_APPLIED_KEEP_SECONDS,
++    AUDIOCOMPOSE_SPEECH_BOUNDARY_CANDIDATES_TRIED,
+     AUDIOCOMPOSE_SPEECH_BOUNDARY_ESTIMATED_TAIL_FRAMES,
+     AUDIOCOMPOSE_SPEECH_BOUNDARY_ESTIMATED_TAIL_SECONDS,
+     AUDIOCOMPOSE_SPEECH_BOUNDARY_INPUT_FRAMES,
+@@ -50,6 +53,11 @@ from .renderplan_metadata import (
+     AUDIOCOMPOSE_SPEECH_BOUNDARY_POLICY,
+     AUDIOCOMPOSE_SPEECH_BOUNDARY_REMOVED_FRAMES,
+     AUDIOCOMPOSE_SPEECH_BOUNDARY_REMOVED_SECONDS,
++    AUDIOCOMPOSE_SPEECH_BOUNDARY_REMOVED_TAIL_CHECKED,
++    AUDIOCOMPOSE_SPEECH_BOUNDARY_REMOVED_TAIL_END_RMS,
++    AUDIOCOMPOSE_SPEECH_BOUNDARY_REMOVED_TAIL_HEAD_RMS,
++    AUDIOCOMPOSE_SPEECH_BOUNDARY_REMOVED_TAIL_VERIFIED,
++    AUDIOCOMPOSE_SPEECH_BOUNDARY_SEARCH_EXHAUSTED,
+     AUDIOCOMPOSE_SPEECH_BOUNDARY_TAIL_ESTIMATE_CONFIRMED,
+     AUDIOCOMPOSE_SPEECH_BOUNDARY_TAIL_ESTIMATE_START_SAMPLE,
+     AUDIOCOMPOSE_SPEECH_BOUNDARY_TRIM_CONFIRMED,
+@@ -503,6 +511,16 @@ def _materialize_speech(
+             ),
+             AUDIOCOMPOSE_SPEECH_BOUNDARY_ESTIMATED_TAIL_FRAMES: (boundary.estimated_tail_frames),
+             AUDIOCOMPOSE_SPEECH_BOUNDARY_ESTIMATED_TAIL_SECONDS: (boundary.estimated_tail_seconds),
++            AUDIOCOMPOSE_SPEECH_BOUNDARY_REMOVED_TAIL_CHECKED: boundary.removed_tail_checked,
++            AUDIOCOMPOSE_SPEECH_BOUNDARY_REMOVED_TAIL_VERIFIED: boundary.removed_tail_verified,
++            AUDIOCOMPOSE_SPEECH_BOUNDARY_REMOVED_TAIL_HEAD_RMS: boundary.removed_tail_head_rms,
++            AUDIOCOMPOSE_SPEECH_BOUNDARY_REMOVED_TAIL_END_RMS: boundary.removed_tail_end_rms,
++            AUDIOCOMPOSE_SPEECH_BOUNDARY_CANDIDATES_TRIED: boundary.candidates_tried,
++            AUDIOCOMPOSE_SPEECH_BOUNDARY_APPLIED_KEEP_SECONDS: boundary.applied_keep_seconds,
++            AUDIOCOMPOSE_SPEECH_BOUNDARY_APPLIED_FLOOR_MARGIN_DB: (
++                boundary.applied_floor_margin_db
++            ),
++            AUDIOCOMPOSE_SPEECH_BOUNDARY_SEARCH_EXHAUSTED: boundary.search_exhausted,
+             AUDIOCOMPOSE_SPEECH_BOUNDARY_TRIM_END_SAMPLE: boundary.trim_end_sample,
+         }
+     )
+diff --git a/audiocompose/integrations/renderplan_metadata.py b/audiocompose/integrations/renderplan_metadata.py
+index 7796ce4..2b2c191 100644
+--- a/audiocompose/integrations/renderplan_metadata.py
++++ b/audiocompose/integrations/renderplan_metadata.py
+@@ -46,6 +46,30 @@ AUDIOCOMPOSE_SPEECH_BOUNDARY_ESTIMATED_TAIL_FRAMES = (
+ AUDIOCOMPOSE_SPEECH_BOUNDARY_ESTIMATED_TAIL_SECONDS = (
+     "audiocompose.speech_boundary.estimated_tail_seconds"
+ )
++AUDIOCOMPOSE_SPEECH_BOUNDARY_REMOVED_TAIL_CHECKED = (
++    "audiocompose.speech_boundary.removed_tail_checked"
++)
++AUDIOCOMPOSE_SPEECH_BOUNDARY_REMOVED_TAIL_VERIFIED = (
++    "audiocompose.speech_boundary.removed_tail_verified"
++)
++AUDIOCOMPOSE_SPEECH_BOUNDARY_REMOVED_TAIL_HEAD_RMS = (
++    "audiocompose.speech_boundary.removed_tail_head_rms"
++)
++AUDIOCOMPOSE_SPEECH_BOUNDARY_REMOVED_TAIL_END_RMS = (
++    "audiocompose.speech_boundary.removed_tail_end_rms"
++)
++AUDIOCOMPOSE_SPEECH_BOUNDARY_CANDIDATES_TRIED = (
++    "audiocompose.speech_boundary.candidates_tried"
++)
++AUDIOCOMPOSE_SPEECH_BOUNDARY_APPLIED_KEEP_SECONDS = (
++    "audiocompose.speech_boundary.applied_keep_seconds"
++)
++AUDIOCOMPOSE_SPEECH_BOUNDARY_APPLIED_FLOOR_MARGIN_DB = (
++    "audiocompose.speech_boundary.applied_floor_margin_db"
++)
++AUDIOCOMPOSE_SPEECH_BOUNDARY_SEARCH_EXHAUSTED = (
++    "audiocompose.speech_boundary.search_exhausted"
++)
+ AUDIOCOMPOSE_PAUSE_TARGET_SECONDS = "renderplan.pause.target_seconds"
+ AUDIOCOMPOSE_PAUSE_ESTIMATED_PRECEDING_TAIL_SECONDS = (
+     "audiocompose.pause.estimated_preceding_tail_seconds"
+diff --git a/audiocompose/speech_boundaries.py b/audiocompose/speech_boundaries.py
+index 7751006..3137768 100644
+--- a/audiocompose/speech_boundaries.py
++++ b/audiocompose/speech_boundaries.py
+@@ -10,7 +10,7 @@ import numpy as np
+ from .errors import AudioValidationError
+ from .wav import _as_finite_mono_float32
+
+-SPEECH_BOUNDARY_POLICY_ID = "audiocompose.trailing-silence.v2"
++SPEECH_BOUNDARY_POLICY_ID = "audiocompose.trailing-silence.v4"
+
+ _SPEECH_TRIM_KEEP_SECONDS = 0.150
+ _SPEECH_TRIM_FRAME_SECONDS = 0.005
+@@ -20,10 +20,31 @@ _SPEECH_TRIM_FLOOR_MARGIN_DB = 4.0
+ _SPEECH_TRIM_MIN_SEPARATION_DB = 18.0
+ _SPEECH_TRIM_TRANSITION_MARGIN_DB = 6.0
+
++_SPEECH_TRIM_REMOVED_CHECK_SECONDS = 0.020
++_SPEECH_TRIM_REMOVED_MAX_RISE_DB = 6.0
++
+ _PAUSE_CREDIT_MIN_SILENCE_SECONDS = 0.020
+ _PAUSE_CREDIT_MAX_SECONDS = 0.150
+
+
++@dataclass(frozen=True, slots=True)
++class _TrimCandidate:
++    """One step of the conservative threshold ladder."""
++
++    keep_seconds: float
++    floor_margin_db: float
++
++
++_TRIM_LADDER: tuple[_TrimCandidate, ...] = (
++    _TrimCandidate(_SPEECH_TRIM_KEEP_SECONDS, _SPEECH_TRIM_FLOOR_MARGIN_DB),
++    _TrimCandidate(0.200, _SPEECH_TRIM_FLOOR_MARGIN_DB),
++    _TrimCandidate(0.250, _SPEECH_TRIM_FLOOR_MARGIN_DB),
++    _TrimCandidate(0.300, _SPEECH_TRIM_FLOOR_MARGIN_DB),
++    _TrimCandidate(0.300, 3.0),
++    _TrimCandidate(0.300, 2.0),
++)
++
++
+ @dataclass(frozen=True, slots=True)
+ class SpeechBoundaryConditioning:
+     policy: str
+@@ -38,6 +59,35 @@ class SpeechBoundaryConditioning:
+     tail_estimate_start_sample: int | None
+     estimated_tail_frames: int
+     estimated_tail_seconds: float
++    removed_tail_checked: bool
++    removed_tail_verified: bool
++    removed_tail_head_rms: float
++    removed_tail_end_rms: float
++    candidates_tried: int
++    applied_keep_seconds: float
++    applied_floor_margin_db: float
++    search_exhausted: bool
++
++
++def _removed_tail_levels(removed: np.ndarray, *, sample_rate: int) -> tuple[float, float]:
++    """Return RMS levels at the head and end of the removed terminal region."""
++    window = max(1, int(round(_SPEECH_TRIM_REMOVED_CHECK_SECONDS * sample_rate)))
++    if removed.size >= 2 * window:
++        head = removed[:window]
++        tail = removed[-window:]
++    else:
++        half = max(1, removed.size // 2)
++        head = removed[:half]
++        tail = removed[-half:]
++    head_rms = float(np.sqrt(np.mean(np.square(head.astype(np.float64, copy=False)))))
++    tail_rms = float(np.sqrt(np.mean(np.square(tail.astype(np.float64, copy=False)))))
++    return head_rms, tail_rms
++
++
++def _removed_tail_is_floor_like(head_rms: float, tail_rms: float) -> bool:
++    """A clean removal is silence at both ends: no level rise from end to head."""
++    allowed_rms = tail_rms * 10.0 ** (_SPEECH_TRIM_REMOVED_MAX_RISE_DB / 20.0)
++    return head_rms <= allowed_rms
+
+
+ def condition_speech_tail(
+@@ -45,50 +95,111 @@ def condition_speech_tail(
+     *,
+     sample_rate: int,
+ ) -> tuple[np.ndarray, SpeechBoundaryConditioning]:
+-    """Trim confirmed terminal padding and estimate the retained speech tail."""
++    """Trim terminal padding and estimate the retained speech tail.
++
++    Candidate trims walk a conservative threshold ladder. Each candidate's
++    removed region is verified before the candidate is applied: it must be
++    silence-like at both ends (head RMS not above end RMS by more than
++    ``_SPEECH_TRIM_REMOVED_MAX_RISE_DB``). The first passing candidate is
++    applied; a confirmed trim whose removed region starts louder than it ends
++    moves the search to the next, more conservative candidate. An unconfirmed
++    candidate ends the search with the full source preserved (later candidates
++    confirm at most as often). When no candidate passes, the full source is
++    preserved and the tail estimate fails closed to zero.
++    """
+     if isinstance(sample_rate, bool) or not isinstance(sample_rate, int) or sample_rate <= 0:
+         raise AudioValidationError("sample_rate must be a positive integer")
+     source = _as_finite_mono_float32(audio, name="speech audio")
+     if source.size == 0:
+         raise AudioValidationError("speech audio must contain at least one frame")
+
+-    conditioned, trim_analysis = audiosig.trim_terminal_silence(
+-        source,
+-        sample_rate=sample_rate,
+-        keep_seconds=_SPEECH_TRIM_KEEP_SECONDS,
+-        frame_seconds=_SPEECH_TRIM_FRAME_SECONDS,
+-        tail_reference_seconds=_SPEECH_TRIM_TAIL_REFERENCE_SECONDS,
+-        min_silence_seconds=_SPEECH_TRIM_MIN_SILENCE_SECONDS,
+-        floor_margin_db=_SPEECH_TRIM_FLOOR_MARGIN_DB,
+-        min_separation_db=_SPEECH_TRIM_MIN_SEPARATION_DB,
+-        transition_margin_db=_SPEECH_TRIM_TRANSITION_MARGIN_DB,
+-    )
+-    conditioned = np.ascontiguousarray(conditioned, dtype=np.float32)
++    input_frames = int(source.size)
++    removed_tail_checked = False
++    removed_tail_verified = False
++    removed_tail_head_rms = 0.0
++    removed_tail_end_rms = 0.0
++    candidates_tried = 0
++    check_failed = False
++
++    applied: _TrimCandidate | None = None
++    conditioned = np.array(source, copy=True, order="C")
++    trim_end_sample = input_frames
++    trim_confirmed = False
++    trim_silence_start_sample: int | None = None
++    search_exhausted = False
++
++    for candidate in _TRIM_LADDER:
++        candidates_tried += 1
++        candidate_audio, trim_analysis = audiosig.trim_terminal_silence(
++            source,
++            sample_rate=sample_rate,
++            keep_seconds=candidate.keep_seconds,
++            frame_seconds=_SPEECH_TRIM_FRAME_SECONDS,
++            tail_reference_seconds=_SPEECH_TRIM_TAIL_REFERENCE_SECONDS,
++            min_silence_seconds=_SPEECH_TRIM_MIN_SILENCE_SECONDS,
++            floor_margin_db=candidate.floor_margin_db,
++            min_separation_db=_SPEECH_TRIM_MIN_SEPARATION_DB,
++            transition_margin_db=_SPEECH_TRIM_TRANSITION_MARGIN_DB,
++        )
++        if not trim_analysis.confirmed:
++            break
++        candidate_audio = np.ascontiguousarray(candidate_audio, dtype=np.float32)
++        removed_source = source[trim_analysis.trim_end_sample :]
++        if removed_source.size == 0:
++            applied = candidate
++            conditioned = candidate_audio
++            trim_end_sample = int(trim_analysis.trim_end_sample)
++            trim_confirmed = True
++            trim_silence_start_sample = trim_analysis.silence_start_sample
++            break
++        head_rms, tail_rms = _removed_tail_levels(removed_source, sample_rate=sample_rate)
++        removed_tail_checked = True
++        removed_tail_head_rms = head_rms
++        removed_tail_end_rms = tail_rms
++        removed_tail_verified = _removed_tail_is_floor_like(head_rms, tail_rms)
++        if not removed_tail_verified:
++            check_failed = True
++            continue
++        applied = candidate
++        conditioned = candidate_audio
++        trim_end_sample = int(trim_analysis.trim_end_sample)
++        trim_confirmed = True
++        trim_silence_start_sample = trim_analysis.silence_start_sample
++        break
++    else:
++        search_exhausted = True
++
++    if applied is not None:
++        credit_floor_margin_db = applied.floor_margin_db
++    else:
++        credit_floor_margin_db = _SPEECH_TRIM_FLOOR_MARGIN_DB
+     credit_analysis = audiosig.analyze_terminal_silence(
+         source,
+         sample_rate=sample_rate,
+         frame_seconds=_SPEECH_TRIM_FRAME_SECONDS,
+         tail_reference_seconds=_SPEECH_TRIM_TAIL_REFERENCE_SECONDS,
+         min_silence_seconds=_PAUSE_CREDIT_MIN_SILENCE_SECONDS,
+-        floor_margin_db=_SPEECH_TRIM_FLOOR_MARGIN_DB,
++        floor_margin_db=credit_floor_margin_db,
+         min_separation_db=_SPEECH_TRIM_MIN_SEPARATION_DB,
+         transition_margin_db=_SPEECH_TRIM_TRANSITION_MARGIN_DB,
+     )
+-
+-    if credit_analysis.confirmed and credit_analysis.silence_start_sample is not None:
++    tail_estimate_confirmed = bool(credit_analysis.confirmed)
++    tail_estimate_start_sample = credit_analysis.silence_start_sample
++    estimated_tail_frames = 0
++    if applied is None and (check_failed or search_exhausted):
++        # The boundary detector proved unreliable; fail closed with no credit.
++        tail_estimate_confirmed = False
++    elif credit_analysis.confirmed and credit_analysis.silence_start_sample is not None:
+         estimated_tail_frames = max(
+             0,
+-            trim_analysis.trim_end_sample - credit_analysis.silence_start_sample,
++            trim_end_sample - credit_analysis.silence_start_sample,
++        )
++        estimated_tail_frames = min(
++            estimated_tail_frames,
++            round(_PAUSE_CREDIT_MAX_SECONDS * sample_rate),
++            trim_end_sample,
+         )
+-    else:
+-        estimated_tail_frames = 0
+-    estimated_tail_frames = min(
+-        estimated_tail_frames,
+-        round(_PAUSE_CREDIT_MAX_SECONDS * sample_rate),
+-        trim_analysis.trim_end_sample,
+-    )
+
+-    input_frames = int(source.size)
+     output_frames = int(conditioned.size)
+     removed_frames = input_frames - output_frames
+     return conditioned, SpeechBoundaryConditioning(
+@@ -97,11 +208,19 @@ def condition_speech_tail(
+         output_frames=output_frames,
+         removed_frames=removed_frames,
+         removed_seconds=removed_frames / sample_rate,
+-        trim_end_sample=trim_analysis.trim_end_sample,
+-        trim_confirmed=trim_analysis.confirmed,
+-        trim_silence_start_sample=trim_analysis.silence_start_sample,
+-        tail_estimate_confirmed=credit_analysis.confirmed,
+-        tail_estimate_start_sample=credit_analysis.silence_start_sample,
++        trim_end_sample=trim_end_sample,
++        trim_confirmed=trim_confirmed,
++        trim_silence_start_sample=trim_silence_start_sample,
++        tail_estimate_confirmed=tail_estimate_confirmed,
++        tail_estimate_start_sample=tail_estimate_start_sample,
+         estimated_tail_frames=estimated_tail_frames,
+         estimated_tail_seconds=estimated_tail_frames / sample_rate,
++        removed_tail_checked=removed_tail_checked,
++        removed_tail_verified=removed_tail_verified,
++        removed_tail_head_rms=removed_tail_head_rms,
++        removed_tail_end_rms=removed_tail_end_rms,
++        candidates_tried=candidates_tried,
++        applied_keep_seconds=applied.keep_seconds if applied is not None else 0.0,
++        applied_floor_margin_db=applied.floor_margin_db if applied is not None else 0.0,
++        search_exhausted=search_exhausted,
+     )
+diff --git a/tests/test_renderplan_materialization.py b/tests/test_renderplan_materialization.py
+index 3417d9f..e9f465e 100644
+--- a/tests/test_renderplan_materialization.py
++++ b/tests/test_renderplan_materialization.py
+@@ -1181,7 +1181,7 @@ def test_persisted_speech_conditions_verified_samples_without_reloading_wav(
+     np.testing.assert_array_equal(persisted_audio, audio[:650])
+     assert persisted_clip.metadata["render_manifest.frames"] == 900
+     assert persisted_clip.metadata[AUDIOCOMPOSE_SPEECH_BOUNDARY_POLICY] == (
+-        "audiocompose.trailing-silence.v2"
++        "audiocompose.trailing-silence.v4"
+     )
+     assert persisted_clip.metadata[AUDIOCOMPOSE_SPEECH_BOUNDARY_INPUT_FRAMES] == 900
+     assert persisted_clip.metadata[AUDIOCOMPOSE_SPEECH_BOUNDARY_OUTPUT_FRAMES] == 650
+@@ -1189,6 +1189,9 @@ def test_persisted_speech_conditions_verified_samples_without_reloading_wav(
+     assert persisted_clip.metadata[AUDIOCOMPOSE_SPEECH_BOUNDARY_REMOVED_SECONDS] == 0.25
+     assert persisted_clip.metadata[AUDIOCOMPOSE_SPEECH_BOUNDARY_TRIM_END_SAMPLE] == 650
+
++    assert persisted_clip.metadata["audiocompose.speech_boundary.removed_tail_checked"] is True
++    assert persisted_clip.metadata["audiocompose.speech_boundary.removed_tail_verified"] is True
++
+     assert persisted_clip.metadata[AUDIOCOMPOSE_SPEECH_BOUNDARY_TRIM_CONFIRMED] is True
+     assert persisted_clip.metadata[AUDIOCOMPOSE_SPEECH_BOUNDARY_TRIM_SILENCE_START_SAMPLE] == 500
+     assert persisted_clip.metadata[AUDIOCOMPOSE_SPEECH_BOUNDARY_TAIL_ESTIMATE_CONFIRMED] is True
+@@ -1280,7 +1283,7 @@ def test_policy_and_materializer_versions_change_audiojob_identity(
+     original = materialize_renderplan_job(plan, manifest, render_dir=tmp_path)
+     assert original.source[AUDIOCOMPOSE_MATERIALIZER] == "renderplan.v3"
+     assert original.source[AUDIOCOMPOSE_SPEECH_BOUNDARY_POLICY] == (
+-        "audiocompose.trailing-silence.v2"
++        "audiocompose.trailing-silence.v4"
+     )
+     assert original.source[AUDIOCOMPOSE_PAUSE_TAIL_CREDIT_POLICY_SOURCE] == (
+         "audiocompose.pause-tail-credit.v1"
+diff --git a/tests/test_speech_boundaries.py b/tests/test_speech_boundaries.py
+index fbb98a8..698fc66 100644
+--- a/tests/test_speech_boundaries.py
++++ b/tests/test_speech_boundaries.py
+@@ -41,6 +41,14 @@ def test_trims_terminal_tail_to_the_150ms_speech_reserve() -> None:
+         tail_estimate_start_sample=500,
+         estimated_tail_frames=150,
+         estimated_tail_seconds=0.15,
++        removed_tail_checked=True,
++        removed_tail_verified=True,
++        removed_tail_head_rms=0.0,
++        removed_tail_end_rms=0.0,
++        candidates_tried=1,
++        applied_keep_seconds=0.15,
++        applied_floor_margin_db=4.0,
++        search_exhausted=False,
+     )
+     assert conditioned.flags.c_contiguous
+
+@@ -176,3 +184,86 @@ def test_rejects_invalid_sample_rate(sample_rate: int) -> None:
+ def test_rejects_invalid_speech_audio(audio: np.ndarray) -> None:
+     with pytest.raises(AudioValidationError):
+         condition_speech_tail(audio, sample_rate=1_000)
++
++
++def test_soft_decaying_tail_resolves_to_first_passing_candidate() -> None:
++    sample_rate = 1_000
++    audio = np.concatenate(
++        (
++            np.full(400, 0.5, dtype=np.float32),
++            np.full(250, 0.02, dtype=np.float32),
++            np.full(40, 0.001, dtype=np.float32),
++        )
++    )
++
++    conditioned, result = condition_speech_tail(audio, sample_rate=sample_rate)
++
++    # Candidates 1-2 cut inside the soft decay; candidate 3 keeps 250 ms and
++    # leaves only the floor-like padding to remove.
++    np.testing.assert_array_equal(conditioned, audio[:650])
++    assert conditioned.flags.c_contiguous
++    assert result.trim_confirmed is True
++    assert result.trim_end_sample == 650
++    assert result.removed_frames == 40
++    assert result.removed_tail_checked is True
++    assert result.removed_tail_verified is True
++    assert result.removed_tail_head_rms == pytest.approx(0.001)
++    assert result.removed_tail_end_rms == pytest.approx(0.001)
++    assert result.candidates_tried == 3
++    assert result.applied_keep_seconds == 0.25
++    assert result.applied_floor_margin_db == 4.0
++    assert result.search_exhausted is False
++    assert result.estimated_tail_frames == 150
++
++
++def test_removed_tail_with_matching_floor_levels_is_verified() -> None:
++    sample_rate = 1_000
++    audio = np.concatenate(
++        (
++            np.full(400, 0.5, dtype=np.float32),
++            np.full(400, 0.001, dtype=np.float32),
++        )
++    )
++
++    conditioned, result = condition_speech_tail(audio, sample_rate=sample_rate)
++
++    np.testing.assert_array_equal(conditioned, audio[:550])
++    assert result.trim_confirmed is True
++    assert result.removed_frames == 250
++    assert result.removed_tail_checked is True
++    assert result.removed_tail_verified is True
++    assert result.removed_tail_head_rms == pytest.approx(0.001)
++    assert result.removed_tail_end_rms == pytest.approx(0.001)
++    assert result.estimated_tail_frames == 150
++    assert result.candidates_tried == 1
++    assert result.applied_keep_seconds == 0.15
++    assert result.applied_floor_margin_db == 4.0
++    assert result.search_exhausted is False
++
++
++def test_exhausted_threshold_ladder_preserves_the_full_clip() -> None:
++    sample_rate = 1_000
++    audio = np.concatenate(
++        (
++            np.full(400, 0.5, dtype=np.float32),
++            np.full(300, 0.02, dtype=np.float32),
++            np.linspace(0.02, 0.001, 30, dtype=np.float32),
++        )
++    )
++
++    conditioned, result = condition_speech_tail(audio, sample_rate=sample_rate)
++
++    np.testing.assert_array_equal(conditioned, audio)
++    assert conditioned.flags.c_contiguous
++    assert result.trim_confirmed is False
++    assert result.trim_end_sample == len(audio)
++    assert result.removed_frames == 0
++    assert result.candidates_tried == 6
++    assert result.search_exhausted is True
++    assert result.applied_keep_seconds == 0.0
++    assert result.applied_floor_margin_db == 0.0
++    assert result.removed_tail_checked is True
++    assert result.removed_tail_verified is False
++    assert result.removed_tail_head_rms > result.removed_tail_end_rms
++    assert result.tail_estimate_confirmed is False
++    assert result.estimated_tail_frames == 0
