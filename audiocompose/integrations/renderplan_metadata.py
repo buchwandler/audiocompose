@@ -46,6 +46,30 @@ AUDIOCOMPOSE_SPEECH_BOUNDARY_ESTIMATED_TAIL_FRAMES = (
 AUDIOCOMPOSE_SPEECH_BOUNDARY_ESTIMATED_TAIL_SECONDS = (
     "audiocompose.speech_boundary.estimated_tail_seconds"
 )
+AUDIOCOMPOSE_SPEECH_BOUNDARY_REMOVED_TAIL_CHECKED = (
+    "audiocompose.speech_boundary.removed_tail_checked"
+)
+AUDIOCOMPOSE_SPEECH_BOUNDARY_REMOVED_TAIL_VERIFIED = (
+    "audiocompose.speech_boundary.removed_tail_verified"
+)
+AUDIOCOMPOSE_SPEECH_BOUNDARY_REMOVED_TAIL_HEAD_RMS = (
+    "audiocompose.speech_boundary.removed_tail_head_rms"
+)
+AUDIOCOMPOSE_SPEECH_BOUNDARY_REMOVED_TAIL_END_RMS = (
+    "audiocompose.speech_boundary.removed_tail_end_rms"
+)
+AUDIOCOMPOSE_SPEECH_BOUNDARY_CANDIDATES_TRIED = (
+    "audiocompose.speech_boundary.candidates_tried"
+)
+AUDIOCOMPOSE_SPEECH_BOUNDARY_APPLIED_KEEP_SECONDS = (
+    "audiocompose.speech_boundary.applied_keep_seconds"
+)
+AUDIOCOMPOSE_SPEECH_BOUNDARY_APPLIED_FLOOR_MARGIN_DB = (
+    "audiocompose.speech_boundary.applied_floor_margin_db"
+)
+AUDIOCOMPOSE_SPEECH_BOUNDARY_SEARCH_EXHAUSTED = (
+    "audiocompose.speech_boundary.search_exhausted"
+)
 AUDIOCOMPOSE_PAUSE_TARGET_SECONDS = "renderplan.pause.target_seconds"
 AUDIOCOMPOSE_PAUSE_ESTIMATED_PRECEDING_TAIL_SECONDS = (
     "audiocompose.pause.estimated_preceding_tail_seconds"

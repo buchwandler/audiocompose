@@ -22,3 +22,10 @@ storage = "project"
 
 [ledgers.releaseledger.mounts.indexes]
 storage = "cache"
+
+[ledgers.verdictledger.mounts.data]
+storage = "external"
+root = "../ledger"
+
+[ledgers.verdictledger.mounts.cache]
+storage = "cache"

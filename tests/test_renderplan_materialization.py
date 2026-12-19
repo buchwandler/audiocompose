@@ -1181,13 +1181,16 @@ def test_persisted_speech_conditions_verified_samples_without_reloading_wav(
     np.testing.assert_array_equal(persisted_audio, audio[:650])
     assert persisted_clip.metadata["render_manifest.frames"] == 900
     assert persisted_clip.metadata[AUDIOCOMPOSE_SPEECH_BOUNDARY_POLICY] == (
-        "audiocompose.trailing-silence.v2"
+        "audiocompose.trailing-silence.v4"
     )
     assert persisted_clip.metadata[AUDIOCOMPOSE_SPEECH_BOUNDARY_INPUT_FRAMES] == 900
     assert persisted_clip.metadata[AUDIOCOMPOSE_SPEECH_BOUNDARY_OUTPUT_FRAMES] == 650
     assert persisted_clip.metadata[AUDIOCOMPOSE_SPEECH_BOUNDARY_REMOVED_FRAMES] == 250
     assert persisted_clip.metadata[AUDIOCOMPOSE_SPEECH_BOUNDARY_REMOVED_SECONDS] == 0.25
     assert persisted_clip.metadata[AUDIOCOMPOSE_SPEECH_BOUNDARY_TRIM_END_SAMPLE] == 650
+
+    assert persisted_clip.metadata["audiocompose.speech_boundary.removed_tail_checked"] is True
+    assert persisted_clip.metadata["audiocompose.speech_boundary.removed_tail_verified"] is True
 
     assert persisted_clip.metadata[AUDIOCOMPOSE_SPEECH_BOUNDARY_TRIM_CONFIRMED] is True
     assert persisted_clip.metadata[AUDIOCOMPOSE_SPEECH_BOUNDARY_TRIM_SILENCE_START_SAMPLE] == 500
@@ -1280,7 +1283,7 @@ def test_policy_and_materializer_versions_change_audiojob_identity(
     original = materialize_renderplan_job(plan, manifest, render_dir=tmp_path)
     assert original.source[AUDIOCOMPOSE_MATERIALIZER] == "renderplan.v3"
     assert original.source[AUDIOCOMPOSE_SPEECH_BOUNDARY_POLICY] == (
-        "audiocompose.trailing-silence.v2"
+        "audiocompose.trailing-silence.v4"
     )
     assert original.source[AUDIOCOMPOSE_PAUSE_TAIL_CREDIT_POLICY_SOURCE] == (
         "audiocompose.pause-tail-credit.v1"
