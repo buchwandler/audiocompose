@@ -11,6 +11,7 @@ license = {file = "LICENSE"}
 authors = [{name = "AudioCompose contributors"}]
 dependencies = [
   "numpy>=1.23",
+  "tomli>=2; python_version < '3.11'",
   "audiosig>=0.1.13,<0.2",
   "renderplan>=0.2.1,<0.3",
 ]

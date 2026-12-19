@@ -150,7 +150,10 @@ def test_bundle_batch_forwards_terminal_padding_policy(tmp_path: Path, monkeypat
 
 
 def test_batch_readiness_tracks_terminal_padding_policy(tmp_path: Path) -> None:
-    import tomllib
+    try:
+        import tomllib
+    except ModuleNotFoundError:
+        import tomli as tomllib
 
     workspace, variant = two_chapter_book(tmp_path)
     initial = compose_bundle_batch(workspace, chapters="5", terminal_padding_policy="preserve")
@@ -791,7 +794,10 @@ def test_batch_compose_resumes_matching_outputs_with_oversized_voice_report(
         resumed.variants[0].render_warning or ""
     )
     compose_report = workspace / "audiocompose" / variant / "compose-report.toml"
-    import tomllib
+    try:
+        import tomllib
+    except ModuleNotFoundError:
+        import tomli as tomllib
 
     report_items = {
         item["id"]: item for item in tomllib.loads(compose_report.read_text()).get("item", [])

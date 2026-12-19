@@ -324,7 +324,10 @@ def test_book_propagates_terminal_padding_policy_to_report_job_and_wav(tmp_path,
 
 
 def test_scoped_policy_change_preserves_unselected_book_output(tmp_path):
-    import tomllib
+    try:
+        import tomllib
+    except ModuleNotFoundError:
+        import tomli as tomllib
 
     from audiocompose import OutputPolicy, compose_book
     from audiocompose.variants import list_bundle_variants
