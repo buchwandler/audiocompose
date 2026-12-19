@@ -17,6 +17,7 @@ from .integrations.renderplan import load_and_materialize_renderplan_job, materi
 from .model import AudioJob, CompositionResult, OutputPolicy
 from .progress import CompositionProgressCallback
 from .sources import RenderedAudioBuffer
+from .speech_boundaries import TerminalPaddingPolicy
 from .wav import _atomic_write_prepared_wav
 
 EmphasisPolicy = Literal["segment_fallback", "strict"]
@@ -34,6 +35,7 @@ class RenderPlanComposeRequest:
     output_policy: OutputPolicy | None = None
     save_audiojob: Path | None = None
     emphasis_policy: EmphasisPolicy = "segment_fallback"
+    terminal_padding_policy: TerminalPaddingPolicy = "preserve"
 
     def __post_init__(self) -> None:
         for name in ("plan", "render_dir", "output"):
@@ -142,6 +144,7 @@ def compose_renderplan_memory(
     media_root: str | Path | None = None,
     output_policy: OutputPolicy | None = None,
     emphasis_policy: EmphasisPolicy = "segment_fallback",
+    terminal_padding_policy: TerminalPaddingPolicy = "preserve",
     on_progress: CompositionProgressCallback | None = None,
 ) -> RenderPlanMemoryComposeResult:
     """Compose rendered speech buffers against a RenderPlan without writing files."""
@@ -151,6 +154,7 @@ def compose_renderplan_memory(
         media_root=media_root,
         output_policy=output_policy,
         emphasis_policy=emphasis_policy,
+        terminal_padding_policy=terminal_padding_policy,
     )
     composition = Composer().compose(job, on_progress=on_progress)
     warnings = tuple(item.message for item in _emphasis_diagnostics(job))
@@ -182,6 +186,7 @@ def compose_renderplan(
     output_policy: OutputPolicy | None = None,
     save_audiojob: str | Path | None = None,
     emphasis_policy: EmphasisPolicy = "segment_fallback",
+    terminal_padding_policy: TerminalPaddingPolicy = "preserve",
     on_progress: CompositionProgressCallback | None = None,
 ) -> RenderPlanComposeResult: ...
 
@@ -197,6 +202,7 @@ def compose_renderplan(
     save_audiojob: str | Path | None = None,
     emphasis_policy: EmphasisPolicy | None = None,
     on_progress: CompositionProgressCallback | None = None,
+    terminal_padding_policy: TerminalPaddingPolicy | None = None,
 ) -> RenderPlanComposeResult:
     """Verify and compose a RenderPlan handoff into one atomically written WAV.
 
@@ -217,6 +223,7 @@ def compose_renderplan(
                 output_policy,
                 save_audiojob,
                 emphasis_policy,
+                terminal_padding_policy,
             )
         ):
             raise TypeError("Pass either a RenderPlanComposeRequest or path arguments, not both")
@@ -235,6 +242,11 @@ def compose_renderplan(
             emphasis_policy=(
                 emphasis_policy if emphasis_policy is not None else "segment_fallback"
             ),
+            terminal_padding_policy=(
+                terminal_padding_policy
+                if terminal_padding_policy is not None
+                else "preserve"
+            ),
         )
 
     resolved_media_root = request.media_root
@@ -250,6 +262,7 @@ def compose_renderplan(
         output_policy=request.output_policy,
         media_root=resolved_media_root,
         emphasis_policy=request.emphasis_policy,
+        terminal_padding_policy=request.terminal_padding_policy,
     )
     runtime["materialization_seconds"] = time.perf_counter() - materialization_started
     if request.save_audiojob is not None:

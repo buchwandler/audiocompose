@@ -275,3 +275,65 @@ def test_equal_endpoint_levels_cannot_hide_speech_in_removed_region(monkeypatch)
     assert result.removed_frames == 0
     assert result.removed_tail_verified is False
     assert result.estimated_tail_frames == 0
+
+
+
+def test_exact_zero_suffix_policy_removes_suffix_and_records_metadata(
+    exact_zero_padding_api,
+) -> None:
+    audio = np.array([0.5, 0.25, 0.0, -0.0, 0.0], dtype=np.float32)
+
+    conditioned, result = condition_speech_tail(
+        audio,
+        sample_rate=1_000,
+        terminal_padding_policy="remove_exact_zero_suffix",
+    )
+
+    np.testing.assert_array_equal(conditioned, audio[:2])
+    assert result.input_frames == 5
+    assert result.output_frames == 2
+    assert result.removed_frames == 3
+    assert result.removed_seconds == 0.003
+    assert result.padding_suffix_start_sample == 2
+    assert result.padding_suffix_frames == 3
+    assert result.padding_all_zero is False
+    assert result.padding_removed is True
+    assert result.trim_confirmed is False
+    assert result.estimated_tail_frames == 0
+
+
+def test_exact_zero_suffix_policy_keeps_all_zero_clip(exact_zero_padding_api) -> None:
+    audio = np.zeros(5, dtype=np.float32)
+
+    conditioned, result = condition_speech_tail(
+        audio,
+        sample_rate=1_000,
+        terminal_padding_policy="remove_exact_zero_suffix",
+    )
+
+    np.testing.assert_array_equal(conditioned, audio)
+    assert result.output_frames == 5
+    assert result.removed_frames == 0
+    assert result.padding_suffix_start_sample == 0
+    assert result.padding_suffix_frames == 5
+    assert result.padding_all_zero is True
+    assert result.padding_removed is False
+
+
+def test_exact_zero_suffix_policy_preserves_float64_subnormal_sample(
+    exact_zero_padding_api,
+) -> None:
+    subnormal = np.nextafter(np.float64(0), np.float64(1))
+    audio = np.array([0.5, subnormal, 0.0], dtype=np.float64)
+
+    conditioned, result = condition_speech_tail(
+        audio,
+        sample_rate=1_000,
+        terminal_padding_policy="remove_exact_zero_suffix",
+    )
+
+    assert len(conditioned) == 2
+    assert result.padding_suffix_start_sample == 2
+    assert result.padding_suffix_frames == 1
+    assert result.padding_all_zero is False
+    assert result.removed_frames == 1

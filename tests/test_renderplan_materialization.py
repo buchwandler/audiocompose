@@ -1112,7 +1112,7 @@ def test_producer_stack_is_an_optional_extra_not_a_base_dependency():
     extra_dependencies = project["project"]["optional-dependencies"]["voicerender"]
 
     assert any(item.startswith("renderplan>=0.2.1,<0.3") for item in base_dependencies)
-    assert any(item.startswith("audiosig>=0.1.12,<0.2") for item in base_dependencies)
+    assert any(item.startswith("audiosig>=0.1.13,<0.2") for item in base_dependencies)
     assert not any(
         item.lower().startswith(("voicerender", "utterplan")) for item in base_dependencies
     )
@@ -1181,7 +1181,7 @@ def test_persisted_and_memory_speech_preserve_unverified_tail_samples(
     np.testing.assert_array_equal(persisted_audio, audio)
     assert persisted_clip.metadata["render_manifest.frames"] == 900
     assert persisted_clip.metadata[AUDIOCOMPOSE_SPEECH_BOUNDARY_POLICY] == (
-        "audiocompose.trailing-silence.v5"
+        "audiocompose.trailing-silence.v6"
     )
     assert persisted_clip.metadata[AUDIOCOMPOSE_SPEECH_BOUNDARY_INPUT_FRAMES] == 900
     assert persisted_clip.metadata[AUDIOCOMPOSE_SPEECH_BOUNDARY_OUTPUT_FRAMES] == 900
@@ -1339,7 +1339,7 @@ def test_policy_and_materializer_versions_change_audiojob_identity(
     original = materialize_renderplan_job(plan, manifest, render_dir=tmp_path)
     assert original.source[AUDIOCOMPOSE_MATERIALIZER] == "renderplan.v3"
     assert original.source[AUDIOCOMPOSE_SPEECH_BOUNDARY_POLICY] == (
-        "audiocompose.trailing-silence.v5"
+        "audiocompose.trailing-silence.v6"
     )
     assert original.source[AUDIOCOMPOSE_PAUSE_TAIL_CREDIT_POLICY_SOURCE] == (
         "audiocompose.pause-tail-credit.v2"
@@ -1667,3 +1667,76 @@ def test_external_audio_with_silence_is_not_speech_conditioned(tmp_path: Path) -
     assert resolved_rate == sample_rate
     assert len(resolved_audio) == len(media_audio) == 900
     np.testing.assert_array_equal(resolved_audio, media_audio)
+
+
+
+def test_exact_zero_suffix_opt_in_keeps_pause_separate_and_records_policy(
+    tmp_path: Path, exact_zero_padding_api
+) -> None:
+    from audiocompose.integrations.renderplan_metadata import (
+        AUDIOCOMPOSE_TERMINAL_PADDING_ALL_ZERO,
+        AUDIOCOMPOSE_TERMINAL_PADDING_POLICY,
+        AUDIOCOMPOSE_TERMINAL_PADDING_REMOVED,
+        AUDIOCOMPOSE_TERMINAL_PADDING_SUFFIX_FRAMES,
+        AUDIOCOMPOSE_TERMINAL_PADDING_SUFFIX_START_SAMPLE,
+    )
+
+    sample_rate = 1_000
+    speech = _speech()
+    pause = PauseItem(duration_ms=500, reason="sentence").with_identity()
+    plan = _plan(speech, pause)
+    audio = np.concatenate((np.full(200, 0.5, dtype=np.float32), np.zeros(400, dtype=np.float32)))
+    occurrence = (speech.number, speech.segment_id or speech.computed_id())
+
+    job = materialize_renderplan_job(
+        plan,
+        rendered_speech={occurrence: RenderedAudioBuffer(audio, sample_rate)},
+        output_policy=OutputPolicy(sample_rate=sample_rate),
+        terminal_padding_policy="remove_exact_zero_suffix",
+    )
+
+    clip, silence = job.items
+    assert isinstance(clip, AudioClip)
+    conditioned, conditioned_rate = clip.source.load()
+    assert conditioned_rate == sample_rate
+    np.testing.assert_array_equal(conditioned, audio[:200])
+    assert clip.metadata[AUDIOCOMPOSE_TERMINAL_PADDING_POLICY] == (
+        "audiocompose.terminal-padding.exact-zero-suffix.v1"
+    )
+    assert clip.metadata[AUDIOCOMPOSE_TERMINAL_PADDING_SUFFIX_START_SAMPLE] == 200
+    assert clip.metadata[AUDIOCOMPOSE_TERMINAL_PADDING_SUFFIX_FRAMES] == 400
+    assert clip.metadata[AUDIOCOMPOSE_TERMINAL_PADDING_ALL_ZERO] is False
+    assert clip.metadata[AUDIOCOMPOSE_TERMINAL_PADDING_REMOVED] is True
+    assert clip.metadata["audiocompose.speech_boundary.removed_frames"] == 400
+    assert clip.metadata["audiocompose.speech_boundary.trim_confirmed"] is False
+    assert isinstance(silence, Silence)
+    assert silence.seconds == 0.5
+    assert silence.metadata["audiocompose.pause.estimated_preceding_tail_seconds"] == 0
+    assert silence.metadata["audiocompose.pause.applied_tail_credit_seconds"] == 0
+    assert job.source[AUDIOCOMPOSE_TERMINAL_PADDING_POLICY] == (
+        "audiocompose.terminal-padding.exact-zero-suffix.v1"
+    )
+
+    restored = AudioJob.load(job.save(tmp_path / "exact-zero.audiojob"))
+    assert restored.source[AUDIOCOMPOSE_TERMINAL_PADDING_POLICY] == (
+        "audiocompose.terminal-padding.exact-zero-suffix.v1"
+    )
+
+
+def test_exact_zero_suffix_opt_in_revalidates_word_timing_starts(exact_zero_padding_api) -> None:
+    speech = _speech()
+    plan = _plan(speech)
+    audio = np.array([0.5, 0.5, 0.0, 0.0], dtype=np.float32)
+    occurrence = (speech.number, speech.segment_id or speech.computed_id())
+    rendered = RenderedAudioBuffer(
+        audio,
+        1_000,
+        word_timings=({"word": "Hello", "start_sample": 3},),
+    )
+
+    with pytest.raises(HandoffValidationError, match="conditioned endpoint 2"):
+        materialize_renderplan_job(
+            plan,
+            rendered_speech={occurrence: rendered},
+            terminal_padding_policy="remove_exact_zero_suffix",
+        )

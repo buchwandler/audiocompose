@@ -25,6 +25,13 @@ AUDIOCOMPOSE_MEDIA_METADATA = "audiocompose.media.metadata"
 AUDIOCOMPOSE_MEDIA_IDENTITY = "audiocompose.media.identity"
 AUDIOCOMPOSE_MATERIALIZER = "audiocompose.materializer"
 AUDIOCOMPOSE_SPEECH_BOUNDARY_POLICY = "audiocompose.speech_boundary.policy"
+AUDIOCOMPOSE_TERMINAL_PADDING_POLICY = "audiocompose.terminal_padding.policy"
+AUDIOCOMPOSE_TERMINAL_PADDING_SUFFIX_START_SAMPLE = (
+    "audiocompose.terminal_padding.suffix_start_sample"
+)
+AUDIOCOMPOSE_TERMINAL_PADDING_SUFFIX_FRAMES = "audiocompose.terminal_padding.suffix_frames"
+AUDIOCOMPOSE_TERMINAL_PADDING_ALL_ZERO = "audiocompose.terminal_padding.all_zero"
+AUDIOCOMPOSE_TERMINAL_PADDING_REMOVED = "audiocompose.terminal_padding.removed"
 AUDIOCOMPOSE_SPEECH_BOUNDARY_INPUT_FRAMES = "audiocompose.speech_boundary.input_frames"
 AUDIOCOMPOSE_SPEECH_BOUNDARY_OUTPUT_FRAMES = "audiocompose.speech_boundary.output_frames"
 AUDIOCOMPOSE_SPEECH_BOUNDARY_REMOVED_FRAMES = "audiocompose.speech_boundary.removed_frames"

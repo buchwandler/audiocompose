@@ -22,6 +22,8 @@ from ..operations import Gain
 from ..sources import AudioBufferSource, AudioSource, RenderedAudioBuffer
 from ..speech_boundaries import (
     SPEECH_BOUNDARY_POLICY_ID,
+    TERMINAL_PADDING_POLICY_IDS,
+    TerminalPaddingPolicy,
     condition_speech_tail,
 )
 from ..wav import read_wav, sha256_file, wav_info
@@ -54,15 +56,20 @@ from .renderplan_metadata import (
     AUDIOCOMPOSE_SPEECH_BOUNDARY_REMOVED_SECONDS,
     AUDIOCOMPOSE_SPEECH_BOUNDARY_REMOVED_TAIL_CHECKED,
     AUDIOCOMPOSE_SPEECH_BOUNDARY_REMOVED_TAIL_END_RMS,
+    AUDIOCOMPOSE_SPEECH_BOUNDARY_REMOVED_TAIL_EVIDENCE_STATUS,
     AUDIOCOMPOSE_SPEECH_BOUNDARY_REMOVED_TAIL_HEAD_RMS,
     AUDIOCOMPOSE_SPEECH_BOUNDARY_REMOVED_TAIL_VERIFIED,
-    AUDIOCOMPOSE_SPEECH_BOUNDARY_REMOVED_TAIL_EVIDENCE_STATUS,
     AUDIOCOMPOSE_SPEECH_BOUNDARY_SEARCH_EXHAUSTED,
     AUDIOCOMPOSE_SPEECH_BOUNDARY_TAIL_ESTIMATE_CONFIRMED,
     AUDIOCOMPOSE_SPEECH_BOUNDARY_TAIL_ESTIMATE_START_SAMPLE,
     AUDIOCOMPOSE_SPEECH_BOUNDARY_TRIM_CONFIRMED,
     AUDIOCOMPOSE_SPEECH_BOUNDARY_TRIM_END_SAMPLE,
     AUDIOCOMPOSE_SPEECH_BOUNDARY_TRIM_SILENCE_START_SAMPLE,
+    AUDIOCOMPOSE_TERMINAL_PADDING_ALL_ZERO,
+    AUDIOCOMPOSE_TERMINAL_PADDING_POLICY,
+    AUDIOCOMPOSE_TERMINAL_PADDING_REMOVED,
+    AUDIOCOMPOSE_TERMINAL_PADDING_SUFFIX_FRAMES,
+    AUDIOCOMPOSE_TERMINAL_PADDING_SUFFIX_START_SAMPLE,
     MANIFEST_CHANNELS,
     MANIFEST_FRAMES,
     MANIFEST_ID,
@@ -432,6 +439,7 @@ def _materialize_speech(
     verified_speech: _VerifiedSpeechArtifact | None,
     rendered_audio: RenderedAudioBuffer | None,
     emphasis_policy: Literal["segment_fallback", "strict"],
+    terminal_padding_policy: TerminalPaddingPolicy = "preserve",
     control_ownership: _ValidatedControlOwnership | None = None,
 ) -> AudioClip:
     if (verified_speech is None) == (rendered_audio is None):
@@ -480,7 +488,11 @@ def _materialize_speech(
         metadata["renderplan.rendered_metadata"] = dict(rendered_audio.metadata)
 
     try:
-        conditioned, boundary = condition_speech_tail(raw_audio, sample_rate=sample_rate)
+        conditioned, boundary = condition_speech_tail(
+            raw_audio,
+            sample_rate=sample_rate,
+            terminal_padding_policy=terminal_padding_policy,
+        )
     except Exception as exc:
         raise HandoffValidationError(
             f"speech {item.number}: cannot condition AudioCompose speech audio: {exc}"
@@ -495,6 +507,13 @@ def _materialize_speech(
     metadata.update(
         {
             AUDIOCOMPOSE_SPEECH_BOUNDARY_POLICY: boundary.policy,
+            AUDIOCOMPOSE_TERMINAL_PADDING_POLICY: boundary.padding_policy_id,
+            AUDIOCOMPOSE_TERMINAL_PADDING_SUFFIX_START_SAMPLE: (
+                boundary.padding_suffix_start_sample
+            ),
+            AUDIOCOMPOSE_TERMINAL_PADDING_SUFFIX_FRAMES: boundary.padding_suffix_frames,
+            AUDIOCOMPOSE_TERMINAL_PADDING_ALL_ZERO: boundary.padding_all_zero,
+            AUDIOCOMPOSE_TERMINAL_PADDING_REMOVED: boundary.padding_removed,
             AUDIOCOMPOSE_SPEECH_BOUNDARY_INPUT_FRAMES: boundary.input_frames,
             AUDIOCOMPOSE_SPEECH_BOUNDARY_OUTPUT_FRAMES: boundary.output_frames,
             AUDIOCOMPOSE_SPEECH_BOUNDARY_REMOVED_FRAMES: boundary.removed_frames,
@@ -662,6 +681,7 @@ def materialize_renderplan_job(
     media_resolver: MediaResolver | None = None,
     media_root: str | Path | None = None,
     emphasis_policy: Literal["segment_fallback", "strict"] = "strict",
+    terminal_padding_policy: TerminalPaddingPolicy = "preserve",
     _control_ownership: _ValidatedControlOwnership | None = None,
 ) -> AudioJob:
     """Materialize a persisted or in-memory RenderPlan as a generic AudioJob.
@@ -672,6 +692,10 @@ def materialize_renderplan_job(
     """
     if emphasis_policy not in ("segment_fallback", "strict"):
         raise HandoffValidationError("emphasis_policy must be 'segment_fallback' or 'strict'")
+    if terminal_padding_policy not in ("preserve", "remove_exact_zero_suffix"):
+        raise HandoffValidationError(
+            "terminal_padding_policy must be 'preserve' or 'remove_exact_zero_suffix'"
+        )
     plan_id = _validate_contract(plan, manifest)
     if _control_ownership is not None:
         if not isinstance(_control_ownership, _ValidatedControlOwnership):
@@ -741,6 +765,7 @@ def materialize_renderplan_job(
                     rendered_speech[occurrence] if rendered_speech is not None else None
                 ),
                 emphasis_policy=emphasis_policy,
+                terminal_padding_policy=terminal_padding_policy,
                 control_ownership=_control_ownership,
             )
             items.append(clip)
@@ -768,6 +793,9 @@ def materialize_renderplan_job(
         RENDERPLAN_PROFILE_ID: plan.render_profile_id,
         AUDIOCOMPOSE_MATERIALIZER: "renderplan.v3",
         AUDIOCOMPOSE_SPEECH_BOUNDARY_POLICY: SPEECH_BOUNDARY_POLICY_ID,
+        AUDIOCOMPOSE_TERMINAL_PADDING_POLICY: TERMINAL_PADDING_POLICY_IDS[
+            terminal_padding_policy
+        ],
         AUDIOCOMPOSE_PAUSE_TAIL_CREDIT_POLICY_SOURCE: PAUSE_TAIL_CREDIT_POLICY_ID,
     }
     if manifest_id is not None:
@@ -813,6 +841,7 @@ def load_and_materialize_renderplan_job(
     media_resolver: MediaResolver | None = None,
     media_root: str | Path | None = None,
     emphasis_policy: Literal["segment_fallback", "strict"] = "strict",
+    terminal_padding_policy: TerminalPaddingPolicy = "preserve",
 ) -> AudioJob:
     """Load shared-contract TOML files and materialize them as an AudioJob."""
     from renderplan import load_manifest, load_plan
@@ -838,6 +867,7 @@ def load_and_materialize_renderplan_job(
         media_resolver=media_resolver,
         media_root=media_root,
         emphasis_policy=emphasis_policy,
+        terminal_padding_policy=terminal_padding_policy,
     )
 
 

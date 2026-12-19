@@ -337,7 +337,7 @@ def test_api_matches_cli_json_essentials(tmp_path, capsys):
     assert response["diagnostics"] == []
 
 
-def test_package_root_exports_api_and_request_object_is_supported(tmp_path):
+def test_package_root_exports_api_and_request_object_is_supported(tmp_path, exact_zero_padding_api):
     assert audiocompose.RenderPlanComposeRequest.__module__ == "audiocompose.renderplan"
     assert "compose_renderplan" in audiocompose.__all__
     assert "RenderPlanComposeRequest" in audiocompose.__all__
@@ -353,11 +353,17 @@ def test_package_root_exports_api_and_request_object_is_supported(tmp_path):
         render_dir=render_dir,
         output=tmp_path / "request.wav",
         output_policy=OutputPolicy(sample_rate=16_000),
+        save_audiojob=tmp_path / "request.audiojob",
+        terminal_padding_policy="remove_exact_zero_suffix",
     )
     result = audiocompose.compose_renderplan(request)
     assert result.output == request.output
     assert result.frames == 32
 
+    saved_job = AudioJob.load(request.save_audiojob)
+    assert saved_job.source["audiocompose.terminal_padding.policy"] == (
+        "audiocompose.terminal-padding.exact-zero-suffix.v1"
+    )
 
 def test_cli_handler_calls_public_compose_function(monkeypatch, tmp_path, capsys):
     diagnostic = CompositionDiagnostic(
@@ -392,6 +398,8 @@ def test_cli_handler_calls_public_compose_function(monkeypatch, tmp_path, capsys
                 str(tmp_path / "renders"),
                 "--output",
                 str(tmp_path / "cli.wav"),
+                "--terminal-padding-policy",
+                "remove_exact_zero_suffix",
                 "--json",
             ]
         )
@@ -404,6 +412,7 @@ def test_cli_handler_calls_public_compose_function(monkeypatch, tmp_path, capsys
     assert calls[0][1]["render_dir"] == str(tmp_path / "renders")
     assert calls[0][1]["output"] == str(tmp_path / "cli.wav")
     assert isinstance(calls[0][1]["output_policy"], OutputPolicy)
+    assert calls[0][1]["terminal_padding_policy"] == "remove_exact_zero_suffix"
     assert response["plan_id"] == api_result.plan_id
     assert response["diagnostics"] == [
         {
@@ -569,3 +578,22 @@ def test_memory_composition_accepts_say_as_and_exposes_producer_handoff():
             "handoff": "in-memory",
         }
     ]
+
+
+
+def test_memory_composition_supports_terminal_padding_policy(exact_zero_padding_api) -> None:
+    speech = _speech()
+    plan = _plan(speech)
+    audio = np.array([0.5, 0.5, 0.0, 0.0], dtype=np.float32)
+    occurrence = (speech.number, speech.segment_id or speech.computed_id())
+    rendered = RenderedAudioBuffer(audio, 1_000)
+
+    result = audiocompose.compose_renderplan_memory(
+        plan,
+        {occurrence: rendered},
+        output_policy=OutputPolicy(sample_rate=1_000),
+        terminal_padding_policy="remove_exact_zero_suffix",
+    )
+
+    assert len(result.audio) == 2
+    assert result.timeline[0]["end_sample"] == 2

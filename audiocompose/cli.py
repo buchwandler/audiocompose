@@ -104,6 +104,12 @@ def _parser() -> argparse.ArgumentParser:
         help="partial-span emphasis policy (default: segment_fallback)",
     )
     compose_renderplan.add_argument(
+        "--terminal-padding-policy",
+        choices=("preserve", "remove_exact_zero_suffix"),
+        default="preserve",
+        help="terminal zero-suffix policy (default: preserve)",
+    )
+    compose_renderplan.add_argument(
         "--save-audiojob", help="optional directory for saving the intermediate AudioJob"
     )
     compose_renderplan.add_argument("--sample-rate", type=int)
@@ -718,6 +724,7 @@ def main(argv: list[str] | None = None) -> int:
                 output_policy=_output_policy_from_args(args),
                 save_audiojob=args.save_audiojob,
                 emphasis_policy=args.emphasis_policy,
+                terminal_padding_policy=args.terminal_padding_policy,
                 on_progress=(
                     progress_renderer.on_composition_progress
                     if progress_renderer is not None and progress_renderer.enabled
@@ -747,6 +754,7 @@ def main(argv: list[str] | None = None) -> int:
                 "duration_seconds": api_result.duration_seconds,
                 "timeline": timeline,
                 "emphasis_policy": args.emphasis_policy,
+                "terminal_padding_policy": args.terminal_padding_policy,
                 "runtime": dict(getattr(api_result, "runtime", {})),
                 "diagnostics": diagnostics,
             }
