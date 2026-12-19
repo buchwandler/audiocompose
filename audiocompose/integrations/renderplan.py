@@ -39,10 +39,16 @@ from .renderplan_metadata import (
     AUDIOCOMPOSE_MEDIA_IDENTITY,
     AUDIOCOMPOSE_MEDIA_METADATA,
     AUDIOCOMPOSE_PAUSE_APPLIED_TAIL_CREDIT_SECONDS,
+    AUDIOCOMPOSE_PAUSE_CREDITED_FRAMES,
     AUDIOCOMPOSE_PAUSE_ESTIMATED_PRECEDING_TAIL_SECONDS,
+    AUDIOCOMPOSE_PAUSE_EXCESS_FRAMES,
+    AUDIOCOMPOSE_PAUSE_GENERATED_FRAMES,
     AUDIOCOMPOSE_PAUSE_GENERATED_SECONDS,
+    AUDIOCOMPOSE_PAUSE_OUTPUT_SAMPLE_RATE,
+    AUDIOCOMPOSE_PAUSE_TAIL_CREDIT_EVIDENCE,
     AUDIOCOMPOSE_PAUSE_TAIL_CREDIT_POLICY,
     AUDIOCOMPOSE_PAUSE_TAIL_CREDIT_POLICY_SOURCE,
+    AUDIOCOMPOSE_PAUSE_TARGET_FRAMES,
     AUDIOCOMPOSE_PAUSE_TARGET_SECONDS,
     AUDIOCOMPOSE_SPEECH_BOUNDARY_APPLIED_FLOOR_MARGIN_DB,
     AUDIOCOMPOSE_SPEECH_BOUNDARY_APPLIED_KEEP_SECONDS,
@@ -66,8 +72,12 @@ from .renderplan_metadata import (
     AUDIOCOMPOSE_SPEECH_BOUNDARY_TRIM_END_SAMPLE,
     AUDIOCOMPOSE_SPEECH_BOUNDARY_TRIM_SILENCE_START_SAMPLE,
     AUDIOCOMPOSE_TERMINAL_PADDING_ALL_ZERO,
+    AUDIOCOMPOSE_TERMINAL_PADDING_CREDITABLE_FRAMES,
+    AUDIOCOMPOSE_TERMINAL_PADDING_EVIDENCE_STATUS,
     AUDIOCOMPOSE_TERMINAL_PADDING_POLICY,
     AUDIOCOMPOSE_TERMINAL_PADDING_REMOVED,
+    AUDIOCOMPOSE_TERMINAL_PADDING_REMOVED_FRAMES,
+    AUDIOCOMPOSE_TERMINAL_PADDING_RETAINED_FRAMES,
     AUDIOCOMPOSE_TERMINAL_PADDING_SUFFIX_FRAMES,
     AUDIOCOMPOSE_TERMINAL_PADDING_SUFFIX_START_SAMPLE,
     MANIFEST_CHANNELS,
@@ -98,7 +108,7 @@ from .renderplan_metadata import (
 
 MANIFEST_FILENAME = "render-manifest.toml"
 
-PAUSE_TAIL_CREDIT_POLICY_ID = "audiocompose.pause-tail-credit.v2"
+PAUSE_TAIL_CREDIT_POLICY_ID = "audiocompose.pause-tail-credit.v3"
 
 
 @dataclass(frozen=True, slots=True)
@@ -121,6 +131,27 @@ class _VerifiedSpeechArtifact:
     sha256: str
     audio: np.ndarray
     sample_rate: int
+
+
+@dataclass(frozen=True, slots=True)
+class _PauseCreditEvidence:
+    occurrence_id: tuple[int, str]
+    sample_rate: int
+    frames: int
+    status: Literal["eligible", "ineligible"]
+    reason: str
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "speech_occurrence": {
+                "segment_number": self.occurrence_id[0],
+                "segment_id": self.occurrence_id[1],
+            },
+            "sample_rate": self.sample_rate,
+            "frames": self.frames,
+            "status": self.status,
+            "reason": self.reason,
+        }
 
 
 def _validate_contract(plan: RenderPlan, manifest: RenderManifest | None = None) -> str:
@@ -309,6 +340,47 @@ def _validate_word_timing_starts(
                 )
 
 
+def _validate_word_timing_ends(
+    item: SpeechItem,
+    timings: tuple[Mapping[str, Any], ...],
+    *,
+    sample_rate: int,
+    input_frames: int,
+    trim_end_sample: int,
+) -> bool:
+    for timing in timings:
+        if "end_sample" in timing:
+            end_sample = timing["end_sample"]
+            if isinstance(end_sample, bool) or not isinstance(end_sample, Integral):
+                return False
+            end_sample = int(end_sample)
+            if end_sample < 0 or end_sample > input_frames:
+                return False
+            if end_sample > trim_end_sample:
+                raise HandoffValidationError(
+                    f"speech {item.number}: word timing end_sample {end_sample} exceeds "
+                    f"conditioned endpoint {trim_end_sample}"
+                )
+            start_sample = timing.get("start_sample")
+            if start_sample is not None and int(start_sample) > end_sample:
+                return False
+        if "end_seconds" in timing:
+            end_seconds = timing["end_seconds"]
+            if isinstance(end_seconds, bool) or not isinstance(end_seconds, Real):
+                return False
+            end_seconds = float(end_seconds)
+            if not math.isfinite(end_seconds) or end_seconds < 0:
+                return False
+            if end_seconds * sample_rate > input_frames:
+                return False
+            if end_seconds * sample_rate > trim_end_sample:
+                raise HandoffValidationError(
+                    f"speech {item.number}: word timing end_seconds {end_seconds} exceeds "
+                    f"conditioned endpoint {trim_end_sample} at {sample_rate} Hz"
+                )
+    return True
+
+
 _EMPHASIS_GAIN_DB = {"reduced": 0.75, "moderate": 1.5, "strong": 2.5}
 _AUDIOCOMPOSE_OWNED_SPEECH_CONTROLS = frozenset({"emphasis"})
 
@@ -439,9 +511,10 @@ def _materialize_speech(
     verified_speech: _VerifiedSpeechArtifact | None,
     rendered_audio: RenderedAudioBuffer | None,
     emphasis_policy: Literal["segment_fallback", "strict"],
-    terminal_padding_policy: TerminalPaddingPolicy = "preserve",
+    terminal_padding_policy: TerminalPaddingPolicy = "retain_exact_zero_suffix",
+    output_sample_rate: int,
     control_ownership: _ValidatedControlOwnership | None = None,
-) -> AudioClip:
+) -> tuple[AudioClip, _PauseCreditEvidence]:
     if (verified_speech is None) == (rendered_audio is None):
         raise HandoffValidationError(
             "speech materialization requires exactly one persisted or in-memory source"
@@ -492,16 +565,27 @@ def _materialize_speech(
             raw_audio,
             sample_rate=sample_rate,
             terminal_padding_policy=terminal_padding_policy,
+            terminal_padding_evidence=(
+                rendered_audio.terminal_padding_evidence if rendered_audio is not None else None
+            ),
         )
     except Exception as exc:
         raise HandoffValidationError(
             f"speech {item.number}: cannot condition AudioCompose speech audio: {exc}"
         ) from exc
+    timing_ends_valid = True
     if rendered_audio is not None:
         _validate_word_timing_starts(
             item,
             rendered_audio.word_timings,
             sample_rate=sample_rate,
+            trim_end_sample=boundary.trim_end_sample,
+        )
+        timing_ends_valid = _validate_word_timing_ends(
+            item,
+            rendered_audio.word_timings,
+            sample_rate=sample_rate,
+            input_frames=boundary.input_frames,
             trim_end_sample=boundary.trim_end_sample,
         )
     metadata.update(
@@ -514,6 +598,10 @@ def _materialize_speech(
             AUDIOCOMPOSE_TERMINAL_PADDING_SUFFIX_FRAMES: boundary.padding_suffix_frames,
             AUDIOCOMPOSE_TERMINAL_PADDING_ALL_ZERO: boundary.padding_all_zero,
             AUDIOCOMPOSE_TERMINAL_PADDING_REMOVED: boundary.padding_removed,
+            AUDIOCOMPOSE_TERMINAL_PADDING_REMOVED_FRAMES: boundary.padding_removed_frames,
+            AUDIOCOMPOSE_TERMINAL_PADDING_RETAINED_FRAMES: boundary.padding_retained_frames,
+            AUDIOCOMPOSE_TERMINAL_PADDING_CREDITABLE_FRAMES: boundary.padding_creditable_frames,
+            AUDIOCOMPOSE_TERMINAL_PADDING_EVIDENCE_STATUS: boundary.padding_evidence_status,
             AUDIOCOMPOSE_SPEECH_BOUNDARY_INPUT_FRAMES: boundary.input_frames,
             AUDIOCOMPOSE_SPEECH_BOUNDARY_OUTPUT_FRAMES: boundary.output_frames,
             AUDIOCOMPOSE_SPEECH_BOUNDARY_REMOVED_FRAMES: boundary.removed_frames,
@@ -568,17 +656,52 @@ def _materialize_speech(
     operations = (gain,) if gain is not None else ()
     if emphasis_report is not None:
         metadata[RENDERPLAN_EMPHASIS] = emphasis_report
-    return AudioClip(
+    reason = "eligible"
+    if boundary.padding_evidence_status != "verified":
+        reason = "input_zero_provenance_unverified"
+    elif boundary.padding_all_zero is True:
+        reason = "all_zero_clip"
+    elif boundary.padding_creditable_frames <= 0:
+        reason = "no_retained_verified_suffix"
+    elif not timing_ends_valid:
+        reason = "invalid_word_timing_end"
+    elif rendered_audio is not None and rendered_audio.word_timings:
+        reason = "producer_word_timings_untrusted"
+    elif operations:
+        reason = "clip_operations_present"
+    elif sample_rate != output_sample_rate:
+        reason = "output_sample_rate_mismatch"
+    eligible = reason == "eligible"
+    credit_evidence = _PauseCreditEvidence(
+        occurrence_id=(item.number, segment_id),
+        sample_rate=sample_rate,
+        frames=boundary.padding_creditable_frames if eligible else 0,
+        status="eligible" if eligible else "ineligible",
+        reason=reason,
+    )
+    clip = AudioClip(
         id=f"speech:{item.number:06d}",
         source=source,
         operations=operations,
         metadata=metadata,
     )
+    return clip, credit_evidence
 
 
-def _pause_durations(target_seconds: float) -> tuple[float, float]:
-    """Keep the requested pause intact without independent silence evidence."""
-    return 0.0, target_seconds
+def _pause_frame_accounting(
+    target_seconds: float,
+    output_sample_rate: int,
+    evidence: _PauseCreditEvidence | None,
+) -> tuple[int, int, int, int]:
+    target_frames = round(target_seconds * output_sample_rate)
+    credit_frames = 0
+    excess_frames = 0
+    if evidence is not None and evidence.status == "eligible":
+        if evidence.sample_rate == output_sample_rate:
+            credit_frames = min(target_frames, evidence.frames)
+            excess_frames = max(0, evidence.frames - target_frames)
+    generated_frames = target_frames - credit_frames
+    return target_frames, credit_frames, generated_frames, excess_frames
 
 
 def _materialize_pause(
@@ -587,20 +710,60 @@ def _materialize_pause(
     flow_index: int,
     *,
     preceding_tail_seconds: float,
+    preceding_credit_evidence: _PauseCreditEvidence | None,
+    ineligible_reason: str,
+    output_sample_rate: int,
 ) -> Silence:
     pause_id = item.pause_id or item.computed_id()
     target_seconds = item.duration_ms / 1000.0
-    applied_credit_seconds, generated_seconds = _pause_durations(target_seconds)
+    target_frames, credit_frames, generated_frames, excess_frames = _pause_frame_accounting(
+        target_seconds, output_sample_rate, preceding_credit_evidence
+    )
+    applied_credit_seconds = credit_frames / output_sample_rate
+    generated_seconds = generated_frames / output_sample_rate
+    if preceding_credit_evidence is not None:
+        credit_evidence = preceding_credit_evidence.to_dict()
+    else:
+        credit_evidence = {
+            "speech_occurrence": None,
+            "sample_rate": None,
+            "frames": 0,
+            "status": "ineligible",
+            "reason": ineligible_reason,
+        }
+    if credit_evidence["status"] == "eligible" and preceding_credit_evidence is not None:
+        if preceding_credit_evidence.sample_rate != output_sample_rate:
+            credit_evidence.update(
+                {
+                    "frames": 0,
+                    "status": "ineligible",
+                    "reason": "output_sample_rate_mismatch",
+                }
+            )
+    credit_evidence.update(
+        {
+            "target_frames": target_frames,
+            "applied_frames": credit_frames,
+            "generated_frames": generated_frames,
+            "excess_frames": excess_frames,
+        }
+    )
     metadata: dict[str, Any] = {
         "kind": "pause",
         RENDERPLAN_PLAN_ID: plan_id,
         RENDERPLAN_PAUSE_ID: pause_id,
         RENDERPLAN_PAUSE_REASON: item.reason,
         AUDIOCOMPOSE_PAUSE_TARGET_SECONDS: target_seconds,
+        AUDIOCOMPOSE_PAUSE_TARGET_FRAMES: target_frames,
+        AUDIOCOMPOSE_PAUSE_OUTPUT_SAMPLE_RATE: output_sample_rate,
         AUDIOCOMPOSE_PAUSE_ESTIMATED_PRECEDING_TAIL_SECONDS: preceding_tail_seconds,
         AUDIOCOMPOSE_PAUSE_APPLIED_TAIL_CREDIT_SECONDS: applied_credit_seconds,
+        AUDIOCOMPOSE_PAUSE_CREDITED_FRAMES: credit_frames,
         AUDIOCOMPOSE_PAUSE_GENERATED_SECONDS: generated_seconds,
+        AUDIOCOMPOSE_PAUSE_GENERATED_FRAMES: generated_frames,
+        AUDIOCOMPOSE_PAUSE_EXCESS_FRAMES: excess_frames,
         AUDIOCOMPOSE_PAUSE_TAIL_CREDIT_POLICY: PAUSE_TAIL_CREDIT_POLICY_ID,
+        AUDIOCOMPOSE_PAUSE_TAIL_CREDIT_EVIDENCE: credit_evidence,
     }
     if item.source:
         metadata[RENDERPLAN_PAUSE_SOURCE] = [span.to_dict() for span in item.source]
@@ -681,7 +844,7 @@ def materialize_renderplan_job(
     media_resolver: MediaResolver | None = None,
     media_root: str | Path | None = None,
     emphasis_policy: Literal["segment_fallback", "strict"] = "strict",
-    terminal_padding_policy: TerminalPaddingPolicy = "preserve",
+    terminal_padding_policy: TerminalPaddingPolicy = "retain_exact_zero_suffix",
     _control_ownership: _ValidatedControlOwnership | None = None,
 ) -> AudioJob:
     """Materialize a persisted or in-memory RenderPlan as a generic AudioJob.
@@ -692,9 +855,14 @@ def materialize_renderplan_job(
     """
     if emphasis_policy not in ("segment_fallback", "strict"):
         raise HandoffValidationError("emphasis_policy must be 'segment_fallback' or 'strict'")
-    if terminal_padding_policy not in ("preserve", "remove_exact_zero_suffix"):
+    if terminal_padding_policy not in (
+        "preserve",
+        "remove_exact_zero_suffix",
+        "retain_exact_zero_suffix",
+    ):
         raise HandoffValidationError(
-            "terminal_padding_policy must be 'preserve' or 'remove_exact_zero_suffix'"
+            "terminal_padding_policy must be 'preserve', 'remove_exact_zero_suffix', or "
+            "'retain_exact_zero_suffix'"
         )
     plan_id = _validate_contract(plan, manifest)
     if _control_ownership is not None:
@@ -751,12 +919,17 @@ def materialize_renderplan_job(
         media_resolver=media_resolver,
     )
 
+    output_sample_rate = (
+        output_policy.sample_rate if output_policy is not None else OutputPolicy().sample_rate
+    )
     items: list[AudioClip | Silence] = []
     previous_speech_tail_seconds = 0.0
+    previous_pause_credit: _PauseCreditEvidence | None = None
+    previous_credit_reason = "no_preceding_speech"
     for flow_index, item in enumerate(plan.flow):
         if isinstance(item, SpeechItem):
             occurrence = (item.number, item.segment_id or item.computed_id())
-            clip = _materialize_speech(
+            clip, previous_pause_credit = _materialize_speech(
                 item,
                 plan_id,
                 manifest_id=manifest_id,
@@ -766,6 +939,7 @@ def materialize_renderplan_job(
                 ),
                 emphasis_policy=emphasis_policy,
                 terminal_padding_policy=terminal_padding_policy,
+                output_sample_rate=output_sample_rate,
                 control_ownership=_control_ownership,
             )
             items.append(clip)
@@ -779,23 +953,28 @@ def materialize_renderplan_job(
                     plan_id,
                     flow_index,
                     preceding_tail_seconds=previous_speech_tail_seconds,
+                    preceding_credit_evidence=previous_pause_credit,
+                    ineligible_reason=previous_credit_reason,
+                    output_sample_rate=output_sample_rate,
                 )
             )
             previous_speech_tail_seconds = 0.0
+            previous_pause_credit = None
+            previous_credit_reason = "pause_boundary"
         elif isinstance(item, AudioItem):
             items.append(_materialize_audio(item, flow_index, plan_id, resolved_audio[flow_index]))
             previous_speech_tail_seconds = 0.0
+            previous_pause_credit = None
+            previous_credit_reason = "intervening_audio_item"
         else:  # RenderPlan validation should make this unreachable.
             raise HandoffValidationError(f"Unsupported RenderPlan flow item: {type(item).__name__}")
     source_metadata: dict[str, Any] = {
         RENDERPLAN_PLAN_ID: plan_id,
         RENDERPLAN_SOURCE_PLAN_ID: plan.source_plan_id,
         RENDERPLAN_PROFILE_ID: plan.render_profile_id,
-        AUDIOCOMPOSE_MATERIALIZER: "renderplan.v3",
+        AUDIOCOMPOSE_MATERIALIZER: "renderplan.v4",
         AUDIOCOMPOSE_SPEECH_BOUNDARY_POLICY: SPEECH_BOUNDARY_POLICY_ID,
-        AUDIOCOMPOSE_TERMINAL_PADDING_POLICY: TERMINAL_PADDING_POLICY_IDS[
-            terminal_padding_policy
-        ],
+        AUDIOCOMPOSE_TERMINAL_PADDING_POLICY: TERMINAL_PADDING_POLICY_IDS[terminal_padding_policy],
         AUDIOCOMPOSE_PAUSE_TAIL_CREDIT_POLICY_SOURCE: PAUSE_TAIL_CREDIT_POLICY_ID,
     }
     if manifest_id is not None:
@@ -841,7 +1020,7 @@ def load_and_materialize_renderplan_job(
     media_resolver: MediaResolver | None = None,
     media_root: str | Path | None = None,
     emphasis_policy: Literal["segment_fallback", "strict"] = "strict",
-    terminal_padding_policy: TerminalPaddingPolicy = "preserve",
+    terminal_padding_policy: TerminalPaddingPolicy = "retain_exact_zero_suffix",
 ) -> AudioJob:
     """Load shared-contract TOML files and materialize them as an AudioJob."""
     from renderplan import load_manifest, load_plan

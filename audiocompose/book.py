@@ -36,6 +36,8 @@ from renderplan import (
 from ._workspace_policy import build_workspace_output_policy
 from .errors import BookComposeError, HandoffValidationError, IntegrationError
 from .integrations.renderplan_metadata import (
+    AUDIOCOMPOSE_PAUSE_TAIL_CREDIT_POLICY_SOURCE,
+    AUDIOCOMPOSE_TERMINAL_PADDING_POLICY,
     RENDER_DIAGNOSTICS_FILENAME,
     RENDERPLAN_EMPHASIS,
     VOICERENDER_DEFERRED_CAPABILITIES,
@@ -45,6 +47,7 @@ from .integrations.renderplan_metadata import (
 )
 from .model import OutputPolicy
 from .progress import CompositionProgress
+from .speech_boundaries import TerminalPaddingPolicy
 
 SET_FILENAME = "renderplan-set.toml"
 MANIFEST_FILENAME = "render-manifest.toml"
@@ -70,6 +73,7 @@ class BookComposeRequest:
     profile_snapshot_path: Path
     pause_policy: Any = None
     pause_policy_provenance: Literal["renderprofile", "explicit"] = "renderprofile"
+    terminal_padding_policy: TerminalPaddingPolicy = "retain_exact_zero_suffix"
     output_policy: OutputPolicy = field(default_factory=OutputPolicy)
     force: bool = False
     fail_fast: bool = False
@@ -144,6 +148,7 @@ class ChapterComposeOutcome:
     voicerender_emphasis_policy: str | None = None
     voicerender_deferred_capabilities: tuple[str, ...] | None = None
     pause_policy_id: str | None = None
+    terminal_padding_policy: TerminalPaddingPolicy | None = None
     output_policy_id: str | None = None
     emphasis_warning: str | None = None
     audiojob: str | None = None
@@ -181,6 +186,7 @@ class ChapterComposeOutcome:
             "voicerender_diagnostics_schema",
             "voicerender_emphasis_policy",
             "pause_policy_id",
+            "terminal_padding_policy",
             "sample_rate",
             "channels",
             "frames",
@@ -303,6 +309,7 @@ class BookComposeResult:
     voicerender_variant_dir: Path
     selector: str = "all"
     emphasis_policy: Literal["segment_fallback", "strict"] = "segment_fallback"
+    pause_credit_policy_id: str | None = None
     diagnostics: tuple[Mapping[str, Any], ...] = ()
     report_error: Mapping[str, str] | None = None
     runtime: Mapping[str, float] = field(default_factory=dict, compare=False)
@@ -336,6 +343,7 @@ class BookComposeResult:
                 "profile_snapshot_path": str(self.request.profile_snapshot_path),
                 "pause_policy_id": getattr(self.request.pause_policy, "policy_id", None),
                 "pause_policy_provenance": self.request.pause_policy_provenance,
+                "terminal_padding_policy": self.request.terminal_padding_policy,
                 "pause_policy": (
                     self.request.pause_policy.to_dict()
                     if callable(getattr(self.request.pause_policy, "to_dict", None))
@@ -360,6 +368,8 @@ class BookComposeResult:
             },
             "variant": self.variant,
             "emphasis_policy": self.emphasis_policy,
+            "terminal_padding_policy": self.request.terminal_padding_policy,
+            "pause_credit_policy_id": self.pause_credit_policy_id,
             "pause_policy_id": getattr(self.request.pause_policy, "policy_id", None),
             "pause_policy_provenance": self.request.pause_policy_provenance,
             "diagnostics": [dict(item) for item in self.diagnostics],
@@ -935,6 +945,8 @@ def _report_toml(report: dict[str, Any]) -> str:
         f"render_profile_id = {_toml_scalar(report['render_profile_id'])}",
         f"pause_policy_id = {_toml_scalar(report.get('pause_policy_id', ''))}",
         f"pause_policy_provenance = {_toml_scalar(report.get('pause_policy_provenance', 'renderprofile'))}",
+        f"terminal_padding_policy = {_toml_scalar(report.get('terminal_padding_policy', 'preserve'))}",
+        f"pause_credit_policy_id = {_toml_scalar(report.get('pause_credit_policy_id', ''))}",
         f"audiocompose_version = {_toml_scalar(report.get('audiocompose_version', ''))}",
         f"workspace = {_toml_scalar(report.get('workspace', '.'))}",
         f"audiojobs_root = {_toml_scalar(report.get('audiojobs_root', '.'))}",
@@ -973,10 +985,6 @@ def _report_toml(report: dict[str, Any]) -> str:
 def _read_prior_items(
     path: Path,
     variant: str,
-    profile_id: str,
-    pause_policy_id: str,
-    pause_policy_provenance: str,
-    audiocompose_version: str,
 ) -> dict[str, dict[str, Any]]:
     try:
         absolute = _regular_file(path, label="composition report", code="output.write_failed")
@@ -986,10 +994,6 @@ def _read_prior_items(
             report.get("format") != _BOOK_REPORT_FORMAT
             or report.get("version") != 1
             or report.get("variant") != variant
-            or report.get("render_profile_id") != profile_id
-            or report.get("pause_policy_id") != pause_policy_id
-            or report.get("pause_policy_provenance") != pause_policy_provenance
-            or report.get("audiocompose_version") != audiocompose_version
             or not isinstance(report.get("item"), list)
         ):
             return {}
@@ -1121,17 +1125,26 @@ def _compose_resolved_book(
     default_role: str = "",
     fail_fast: bool = False,
     emphasis_policy: Literal["segment_fallback", "strict"] = "segment_fallback",
+    terminal_padding_policy: TerminalPaddingPolicy = "retain_exact_zero_suffix",
     on_progress: BookComposeProgressCallback | None = None,
 ) -> dict[str, Any]:
     """Materialize and compose selected chapters, recording a provenance report."""
     from ._version import __version__
     from .composer import Composer
+    from .integrations.renderplan import PAUSE_TAIL_CREDIT_POLICY_ID
     from .integrations.voicerender import materialize_voicerender_job
     from .job import _save_job_bundle, load_job
     from .wav import _atomic_write_prepared_wav, sha256_file
 
     policy_dict = _output_policy_dict(output_policy)
-    base_policy_id = _policy_id({"output": policy_dict, "pause_policy_id": pause_policy.policy_id})
+    base_policy_id = _policy_id(
+        {
+            "output": policy_dict,
+            "pause_policy_id": pause_policy.policy_id,
+            "pause_credit_policy_id": PAUSE_TAIL_CREDIT_POLICY_ID,
+            "terminal_padding_policy": terminal_padding_policy,
+        }
+    )
     if emphasis_policy not in ("segment_fallback", "strict"):
         raise BookComposeError(
             "emphasis.invalid", "emphasis_policy must be 'segment_fallback' or 'strict'"
@@ -1139,10 +1152,6 @@ def _compose_resolved_book(
     prior_items = _read_prior_items(
         context.report_path,
         context.variant,
-        context.renderplan_set.profile_id,
-        pause_policy.policy_id,
-        pause_policy_provenance,
-        __version__,
     )
     item_by_id = dict(prior_items)
     results: list[dict[str, Any]] = []
@@ -1220,6 +1229,7 @@ def _compose_resolved_book(
             "render_plan_id": chapter.render_plan_id,
             "source_plan_id": chapter.source_plan_id,
             "render_profile_id": context.renderplan_set.profile_id,
+            "terminal_padding_policy": terminal_padding_policy,
             "utterplan": _report_relative_path(
                 paths.utterplan_path,
                 context.report_path,
@@ -1335,6 +1345,7 @@ def _compose_resolved_book(
                 default_role=default_role,
                 media_root=media_root,
                 emphasis_policy=emphasis_policy,
+                terminal_padding_policy=terminal_padding_policy,
             )
             runtime_timings["materialization_seconds"] = (
                 time.perf_counter() - materialization_started
@@ -1358,6 +1369,8 @@ def _compose_resolved_book(
                     {
                         "output": policy_dict,
                         "pause_policy_id": pause_policy.policy_id,
+                        "pause_credit_policy_id": PAUSE_TAIL_CREDIT_POLICY_ID,
+                        "terminal_padding_policy": terminal_padding_policy,
                         "emphasis": emphasis_reports,
                     }
                 )
@@ -1385,6 +1398,7 @@ def _compose_resolved_book(
                     job.source[VOICERENDER_DEFERRED_CAPABILITIES]
                 ),
                 pause_policy_id=pause_policy.policy_id,
+                pause_credit_policy_id=PAUSE_TAIL_CREDIT_POLICY_ID,
                 audiocompose_version=__version__,
             )
             prior = prior_items.get(chapter.id)
@@ -1426,6 +1440,10 @@ def _compose_resolved_book(
                         == pause_policy.policy_id
                         and prior_source.get("audiocompose.pause_policy_provenance")
                         == pause_policy_provenance
+                        and prior_source.get(AUDIOCOMPOSE_TERMINAL_PADDING_POLICY)
+                        == job.source.get(AUDIOCOMPOSE_TERMINAL_PADDING_POLICY)
+                        and prior_source.get(AUDIOCOMPOSE_PAUSE_TAIL_CREDIT_POLICY_SOURCE)
+                        == job.source.get(AUDIOCOMPOSE_PAUSE_TAIL_CREDIT_POLICY_SOURCE)
                     )
                 except Exception:
                     prior_job_valid = False
@@ -1594,7 +1612,9 @@ def _compose_resolved_book(
         "emphasis_policy": emphasis_policy,
         "render_profile_id": context.renderplan_set.profile_id,
         "pause_policy_id": pause_policy.policy_id,
+        "pause_credit_policy_id": PAUSE_TAIL_CREDIT_POLICY_ID,
         "pause_policy_provenance": pause_policy_provenance,
+        "terminal_padding_policy": terminal_padding_policy,
         "audiocompose_version": __version__,
         "workspace": _report_relative_path(
             context.workspace, context.report_path, context.workspace, label="workspace report path"
@@ -1633,7 +1653,9 @@ def _compose_resolved_book(
         "variant": context.variant,
         "emphasis_policy": emphasis_policy,
         "pause_policy_id": pause_policy.policy_id,
+        "pause_credit_policy_id": PAUSE_TAIL_CREDIT_POLICY_ID,
         "pause_policy_provenance": pause_policy_provenance,
+        "terminal_padding_policy": terminal_padding_policy,
         "diagnostics": diagnostics,
         "workspace": str(context.workspace),
         "renderplan_root": str(context.renderplan_variant_dir),
@@ -1697,6 +1719,7 @@ def _chapter_outcome(entry: Mapping[str, Any], context: BookContext) -> ChapterC
         ),
         pause_policy_id=entry.get("pause_policy_id"),
         output_policy_id=entry.get("output_policy_id"),
+        terminal_padding_policy=entry.get("terminal_padding_policy"),
         emphasis_warning=entry.get("emphasis_warning"),
         audiojob=entry.get("audiojob"),
         utterplan=utterplan,
@@ -1734,6 +1757,7 @@ def _book_result_from_dict(
         voicerender_variant_dir=context.voicerender_variant_dir,
         selector=context.selector,
         emphasis_policy=result["emphasis_policy"],
+        pause_credit_policy_id=result.get("pause_credit_policy_id"),
         diagnostics=tuple(result["diagnostics"]),
         report_error=result["report_error"],
         runtime=runtime,
@@ -1756,6 +1780,7 @@ def compose_book(
     force: bool = False,
     fail_fast: bool = False,
     emphasis_policy: Literal["segment_fallback", "strict"] = "segment_fallback",
+    terminal_padding_policy: TerminalPaddingPolicy = "retain_exact_zero_suffix",
     on_progress: BookComposeProgressCallback | None = None,
 ) -> BookComposeResult:
     """Resolve and compose a book variant through the stable public service.
@@ -1815,6 +1840,7 @@ def compose_book(
         profile_snapshot_path=context.profile_snapshot_path,
         pause_policy=resolved_pause_policy,
         pause_policy_provenance=pause_policy_provenance,
+        terminal_padding_policy=terminal_padding_policy,
         output_policy=policy,
         force=force,
         fail_fast=fail_fast,
@@ -1828,6 +1854,7 @@ def compose_book(
         default_role=profile.default_role,
         fail_fast=fail_fast,
         emphasis_policy=emphasis_policy,
+        terminal_padding_policy=terminal_padding_policy,
         on_progress=on_progress,
     )
     return _book_result_from_dict(context, result, request)

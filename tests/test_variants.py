@@ -153,6 +153,7 @@ def _write_book_compose_report(
                 "version = 1",
                 f'variant = "{variant}"',
                 f'render_profile_id = "{profile_id}"',
+                'pause_credit_policy_id = "audiocompose.pause-tail-credit.v3"',
                 "requested = 1",
                 "written = 1",
                 "reused = 0",
@@ -169,6 +170,7 @@ def _write_book_compose_report(
                 f'render_diagnostics_sha256 = "{diagnostics_digest}"',
                 'output = "chapter-0001.wav"',
                 'status = "written"',
+                'pause_credit_policy_id = "audiocompose.pause-tail-credit.v3"',
                 "",
             ]
         ),
@@ -197,6 +199,7 @@ def _write_document_compose_report(
         "document_id": "document-0001",
         "variant": variant,
         "render_profile_id": profile_id,
+        "pause_credit_policy_id": "audiocompose.pause-tail-credit.v3",
         "source_plan_id": plan.source_plan_id,
         "render_plan_id": plan.plan_id or plan.computed_id(),
         "render_manifest_id": manifest.manifest_id or manifest.computed_id(),
@@ -485,6 +488,7 @@ def test_valid_book_variant_without_render_is_not_rendered_and_read_only(tmp_pat
         "renderplan_root",
         "voicerender_root",
         "output_root",
+        "terminal_padding_policy",
         "count",
         "variants",
     }

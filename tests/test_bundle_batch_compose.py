@@ -130,6 +130,67 @@ def test_default_selection_uses_validity_readiness_and_open_composition_state(
     assert result.exit_code == 1
 
 
+def test_bundle_batch_forwards_terminal_padding_policy(tmp_path: Path, monkeypatch) -> None:
+    listing = _listing(tmp_path, (_variant("ready"),))
+    inspected = _install_listing(monkeypatch, listing, listing)
+    compose = Mock(return_value=_result())
+    monkeypatch.setattr(bundle_batch, "compose_bundle", compose)
+
+    result = compose_bundle_batch(
+        listing.bundle, terminal_padding_policy="retain_exact_zero_suffix"
+    )
+
+    assert compose.call_args.kwargs["options"].terminal_padding_policy == (
+        "retain_exact_zero_suffix"
+    )
+    assert inspected.call_args_list[0].kwargs["terminal_padding_policy"] == (
+        "retain_exact_zero_suffix"
+    )
+    assert result.to_dict()["terminal_padding_policy"] == "retain_exact_zero_suffix"
+
+
+def test_batch_readiness_tracks_terminal_padding_policy(tmp_path: Path) -> None:
+    import tomllib
+
+    workspace, variant = two_chapter_book(tmp_path)
+    initial = compose_bundle_batch(workspace, chapters="5", terminal_padding_policy="preserve")
+    assert initial.summary.completed == 1
+
+    selected = list_bundle_variants(
+        workspace, terminal_padding_policy="retain_exact_zero_suffix"
+    ).variants[0]
+    assert selected.compose_status == "stale"
+    assert "AudioCompose terminal-padding policy differs" in selected.compose_error
+
+    forced = compose_bundle_batch(
+        workspace,
+        chapters="5",
+        terminal_padding_policy="retain_exact_zero_suffix",
+        force=True,
+    )
+    assert forced.summary.completed == 1
+    assert forced.to_dict()["terminal_padding_policy"] == "retain_exact_zero_suffix"
+    report = tomllib.loads(
+        (workspace / "audiocompose" / variant / "compose-report.toml").read_text(encoding="utf-8")
+    )
+    assert report["terminal_padding_policy"] == "retain_exact_zero_suffix"
+
+    report_path = workspace / "audiocompose" / variant / "compose-report.toml"
+    report_text = report_path.read_text(encoding="utf-8")
+    report_path.write_text(
+        report_text.replace(
+            'pause_credit_policy_id = "audiocompose.pause-tail-credit.v3"',
+            'pause_credit_policy_id = "audiocompose.pause-tail-credit.wrong"',
+        ),
+        encoding="utf-8",
+    )
+    credit_stale = list_bundle_variants(
+        workspace, terminal_padding_policy="retain_exact_zero_suffix"
+    ).variants[0]
+    assert credit_stale.compose_status == "stale"
+    assert "AudioCompose pause-credit policy differs" in credit_stale.compose_error
+
+
 def test_force_selects_complete_variants_and_forwards_force_without_selecting_blocked(
     tmp_path: Path, monkeypatch
 ) -> None:
@@ -862,6 +923,10 @@ def test_bundle_facade_routes_collect_metrics_with_off_default(
     compose_bundle(
         tmp_path,
         variant="variant-a",
-        options=BundleComposeOptions(collect_metrics=requested),
+        options=BundleComposeOptions(
+            collect_metrics=requested,
+            terminal_padding_policy="retain_exact_zero_suffix",
+        ),
     )
     assert captured["options"].collect_metrics is expected
+    assert captured["terminal_padding_policy"] == "retain_exact_zero_suffix"

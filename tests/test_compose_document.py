@@ -38,6 +38,7 @@ def _document_render_workspace(
     profile_pause_ms: int | None = None,
     include_pause: bool = False,
     emphasis_controls=(),
+    terminal_padding_frames: int = 0,
 ) -> tuple[Path, str]:
     utterplan = pytest.importorskip("utterplan")
     import hashlib
@@ -108,13 +109,19 @@ def _document_render_workspace(
     render_dir = voicerender_variant / DOCUMENT_ID
     render_dir.mkdir()
     speech_wav = render_dir / speech.wav
-    write_wav(speech_wav, np.full(160, 0.1, dtype=np.float32), 16_000)
+    audio = np.concatenate(
+        (
+            np.full(160, 0.1, dtype=np.float32),
+            np.zeros(terminal_padding_frames, dtype=np.float32),
+        )
+    )
+    write_wav(speech_wav, audio, 16_000)
     artifact = SpeechArtifact(
         segment_number=1,
         segment_id=speech.segment_id or speech.computed_id(),
         wav=speech.wav,
         sha256="sha256:" + hashlib.sha256(speech_wav.read_bytes()).hexdigest(),
-        frames=160,
+        frames=len(audio),
         sample_rate=16_000,
         channels=1,
     )
@@ -150,6 +157,45 @@ def _document_render_workspace(
     }
     (render_dir / "render-diagnostics.json").write_text(json.dumps(diagnostics), encoding="utf-8")
     return workspace, variant
+
+
+def test_document_propagates_terminal_padding_policy_without_changing_voice_artifact(
+    tmp_path: Path,
+) -> None:
+    try:
+        import tomllib
+    except ImportError:  # pragma: no cover - Python 3.10
+        import tomli as tomllib
+
+    from audiocompose import OutputPolicy, compose_document
+    from audiocompose.integrations.renderplan_metadata import AUDIOCOMPOSE_TERMINAL_PADDING_POLICY
+    from audiocompose.job import load_job
+    from audiocompose.wav import wav_info
+
+    workspace, variant = _document_render_workspace(
+        tmp_path / "document.ssmd-bundle", terminal_padding_frames=3_000
+    )
+    source_path = next((workspace / "voicerender" / variant / DOCUMENT_ID).glob("*.wav"))
+    original_artifact = source_path.read_bytes()
+    result = compose_document(
+        workspace,
+        variant=variant,
+        output_policy=OutputPolicy(sample_rate=16_000),
+        terminal_padding_policy="retain_exact_zero_suffix",
+    )
+
+    assert result.frames == 2_560
+    assert result.to_dict()["terminal_padding_policy"] == "retain_exact_zero_suffix"
+    report = tomllib.loads(result.report_path.read_text(encoding="utf-8"))
+    assert report["terminal_padding_policy"] == "retain_exact_zero_suffix"
+    assert report["pause_credit_policy_id"] == "audiocompose.pause-tail-credit.v3"
+    assert result.to_dict()["pause_credit_policy_id"] == "audiocompose.pause-tail-credit.v3"
+    job = load_job(result.audiojob)
+    assert job.source[AUDIOCOMPOSE_TERMINAL_PADDING_POLICY] == (
+        "audiocompose.terminal-padding.retain-exact-zero-suffix.v1"
+    )
+    assert wav_info(source_path).frames == 3_160
+    assert source_path.read_bytes() == original_artifact
 
 
 def test_document_workspace_accepts_root_and_canonical_file(tmp_path: Path) -> None:

@@ -7,7 +7,9 @@ import numpy as np
 import pytest
 
 from audiocompose.errors import AudioValidationError
+from audiocompose.sources import RenderedAudioBuffer
 from audiocompose.speech_boundaries import (
+    TerminalPaddingEvidence,
     condition_speech_tail,
 )
 
@@ -22,7 +24,9 @@ def test_clean_looking_terminal_padding_is_preserved_without_explicit_contract()
         )
     )
 
-    conditioned, result = condition_speech_tail(audio, sample_rate=sample_rate)
+    conditioned, result = condition_speech_tail(
+        audio, sample_rate=sample_rate, terminal_padding_policy="preserve"
+    )
 
     np.testing.assert_array_equal(conditioned, audio)
     assert result.input_frames == len(audio)
@@ -133,7 +137,9 @@ def test_short_resumed_speech_after_internal_pause_is_preserved() -> None:
         )
     )
 
-    conditioned, result = condition_speech_tail(audio, sample_rate=sample_rate)
+    conditioned, result = condition_speech_tail(
+        audio, sample_rate=sample_rate, terminal_padding_policy="preserve"
+    )
 
     np.testing.assert_array_equal(conditioned, audio)
     assert result.trim_end_sample == len(audio)
@@ -169,6 +175,15 @@ def test_rejects_invalid_sample_rate(sample_rate: int) -> None:
 def test_rejects_invalid_speech_audio(audio: np.ndarray) -> None:
     with pytest.raises(AudioValidationError):
         condition_speech_tail(audio, sample_rate=1_000)
+
+
+def test_invalid_terminal_padding_policy_is_rejected() -> None:
+    with pytest.raises(AudioValidationError, match="terminal_padding_policy must"):
+        condition_speech_tail(
+            np.ones(10, dtype=np.float32),
+            sample_rate=1_000,
+            terminal_padding_policy="unknown",
+        )
 
 
 def test_decaying_speech_like_tail_is_preserved_without_silence_evidence() -> None:
@@ -277,7 +292,6 @@ def test_equal_endpoint_levels_cannot_hide_speech_in_removed_region(monkeypatch)
     assert result.estimated_tail_frames == 0
 
 
-
 def test_exact_zero_suffix_policy_removes_suffix_and_records_metadata(
     exact_zero_padding_api,
 ) -> None:
@@ -337,3 +351,151 @@ def test_exact_zero_suffix_policy_preserves_float64_subnormal_sample(
     assert result.padding_suffix_frames == 1
     assert result.padding_all_zero is False
     assert result.removed_frames == 1
+
+
+def test_default_retains_exact_zero_suffix_with_150ms_cap_and_reports_counts() -> None:
+    audio = np.concatenate((np.full(300, 0.5, dtype=np.float32), np.zeros(400, dtype=np.float32)))
+
+    conditioned, result = condition_speech_tail(
+        audio,
+        sample_rate=1_000,
+    )
+
+    np.testing.assert_array_equal(conditioned, audio[:450])
+    assert result.padding_suffix_start_sample == 300
+    assert result.padding_suffix_frames == 400
+    assert result.padding_removed_frames == 250
+    assert result.padding_retained_frames == 150
+    assert result.padding_creditable_frames == 150
+    assert result.padding_evidence_status == "verified"
+
+
+def test_retain_exact_zero_suffix_keeps_all_zero_clips_without_credit() -> None:
+    audio = np.zeros(400, dtype=np.float32)
+
+    conditioned, result = condition_speech_tail(
+        audio,
+        sample_rate=1_000,
+        terminal_padding_policy="retain_exact_zero_suffix",
+    )
+
+    np.testing.assert_array_equal(conditioned, audio)
+    assert result.padding_all_zero is True
+    assert result.padding_retained_frames == 400
+    assert result.padding_removed_frames == 0
+    assert result.padding_creditable_frames == 0
+
+
+def test_retain_exact_zero_suffix_uses_original_float64_zero_provenance() -> None:
+    subnormal = np.nextafter(np.float64(0), np.float64(1))
+    audio = np.concatenate(
+        (np.array([0.5, subnormal], dtype=np.float64), np.zeros(398, dtype=np.float64))
+    )
+
+    conditioned, result = condition_speech_tail(
+        audio,
+        sample_rate=1_000,
+        terminal_padding_policy="retain_exact_zero_suffix",
+    )
+
+    assert len(conditioned) == 152
+    assert result.padding_suffix_start_sample == 2
+    assert result.padding_suffix_frames == 398
+    assert result.padding_removed_frames == 248
+    assert result.padding_retained_frames == 150
+    assert result.padding_evidence_status == "verified"
+
+
+def test_retain_exact_zero_suffix_fails_closed_for_unverified_input_dtype() -> None:
+    audio = np.array([0.5, 0.0, 0.0], dtype=object)
+
+    conditioned, result = condition_speech_tail(
+        audio,
+        sample_rate=1_000,
+        terminal_padding_policy="retain_exact_zero_suffix",
+    )
+
+    np.testing.assert_array_equal(conditioned, np.array([0.5, 0.0, 0.0], dtype=np.float32))
+    assert result.padding_evidence_status == "inconclusive"
+    assert result.padding_suffix_frames == 0
+    assert result.padding_creditable_frames == 0
+
+
+def test_rendered_audio_buffer_retains_preconversion_zero_evidence() -> None:
+    subnormal = np.nextafter(np.float64(0), np.float64(1))
+    raw_audio = np.concatenate(
+        (np.array([0.5, subnormal], dtype=np.float64), np.zeros(398, dtype=np.float64))
+    )
+    rendered = RenderedAudioBuffer(raw_audio, 1_000)
+
+    assert rendered.audio.dtype == np.float32
+    assert rendered.terminal_padding_evidence is not None
+    assert rendered.terminal_padding_evidence.suffix_frames == 398
+    conditioned, result = condition_speech_tail(
+        rendered.audio,
+        sample_rate=rendered.sample_rate,
+        terminal_padding_policy="retain_exact_zero_suffix",
+        terminal_padding_evidence=rendered.terminal_padding_evidence,
+    )
+
+    assert len(conditioned) == 152
+    assert result.padding_suffix_frames == 398
+    assert result.padding_evidence_status == "verified"
+
+
+def test_retain_exact_zero_suffix_rejects_mismatched_evidence() -> None:
+    audio = np.array([0.5, 0.25, 0.125], dtype=np.float32)
+    evidence = TerminalPaddingEvidence(
+        frame_count=3,
+        suffix_frames=2,
+        all_zero=False,
+        status="verified",
+    )
+
+    conditioned, result = condition_speech_tail(
+        audio,
+        sample_rate=1_000,
+        terminal_padding_policy="retain_exact_zero_suffix",
+        terminal_padding_evidence=evidence,
+    )
+
+    np.testing.assert_array_equal(conditioned, audio)
+    assert result.padding_evidence_status == "inconclusive"
+
+    assert result.padding_removed_frames == 0
+    assert result.padding_creditable_frames == 0
+
+
+def test_randomized_exact_zero_suffix_frame_accounting() -> None:
+    rng = np.random.default_rng(20260401)
+    for sample_rate in (1, 7, 8_000, 16_000, 44_100):
+        cap_frames = (150 * sample_rate) // 1_000
+        for _ in range(20):
+            prefix_frames = int(rng.integers(1, max(cap_frames + 3, 4)))
+            suffix_frames = int(rng.integers(0, prefix_frames + 1))
+            prefix = rng.uniform(-0.9, 0.9, size=prefix_frames).astype(np.float32)
+            prefix[prefix == 0] = 0.125
+            audio = np.concatenate((prefix, np.zeros(suffix_frames, dtype=np.float32)))
+
+            conditioned, result = condition_speech_tail(audio, sample_rate=sample_rate)
+
+            expected_retained = min(suffix_frames, cap_frames)
+            assert result.padding_evidence_status == "verified"
+            assert result.padding_suffix_frames == suffix_frames
+            assert result.padding_retained_frames == expected_retained
+            assert result.padding_removed_frames == suffix_frames - expected_retained
+            assert result.padding_creditable_frames == expected_retained
+            assert len(conditioned) == prefix_frames + expected_retained
+
+        all_zero = np.zeros(1, dtype=np.float32)
+        conditioned, result = condition_speech_tail(all_zero, sample_rate=sample_rate)
+        np.testing.assert_array_equal(conditioned, all_zero)
+        assert result.padding_all_zero is True
+        assert result.padding_retained_frames == 1
+        assert result.padding_creditable_frames == 0
+
+    one_nonzero_frame = np.array([0.25], dtype=np.float32)
+    conditioned, result = condition_speech_tail(one_nonzero_frame, sample_rate=1_000)
+    np.testing.assert_array_equal(conditioned, one_nonzero_frame)
+    assert result.padding_suffix_frames == 0
+    assert result.padding_creditable_frames == 0

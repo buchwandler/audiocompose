@@ -668,6 +668,7 @@ def test_bundle_variants_human_table_and_custom_root_dispatch(
         "renderplan_root": str(plans),
         "voicerender_root": str(voices),
         "output_root": str(outputs),
+        "terminal_padding_policy": None,
     }
 
 
@@ -1035,3 +1036,57 @@ def test_collect_metrics_cli_pair_is_tristate() -> None:
     assert parser.parse_args(base).collect_metrics is None
     assert parser.parse_args([*base, "--collect-metrics"]).collect_metrics is True
     assert parser.parse_args([*base, "--no-collect-metrics"]).collect_metrics is False
+
+
+def test_terminal_padding_default_is_retain_and_preserve_can_be_selected():
+    from audiocompose.cli import _parser
+
+    parser = _parser()
+    plan_default = parser.parse_args(
+        ["compose-renderplan", "plan.toml", "--render-dir", "renders", "--output", "out.wav"]
+    )
+    assert plan_default.terminal_padding_policy == "retain_exact_zero_suffix"
+    plan_rollback = parser.parse_args(
+        [
+            "compose-renderplan",
+            "plan.toml",
+            "--render-dir",
+            "renders",
+            "--output",
+            "out.wav",
+            "--terminal-padding-policy",
+            "preserve",
+        ]
+    )
+    assert plan_rollback.terminal_padding_policy == "preserve"
+    bundle_default = parser.parse_args(["bundle", "compose", "book.ssmd-bundle"])
+    assert bundle_default.terminal_padding_policy == "retain_exact_zero_suffix"
+    plan_retain = parser.parse_args(
+        [
+            "compose-renderplan",
+            "plan.toml",
+            "--render-dir",
+            "renders",
+            "--output",
+            "out.wav",
+            "--terminal-padding-policy",
+            "retain_exact_zero_suffix",
+        ]
+    )
+    assert plan_retain.terminal_padding_policy == "retain_exact_zero_suffix"
+    import pytest
+
+    with pytest.raises(SystemExit) as invalid_choice:
+        parser.parse_args(
+            [
+                "compose-renderplan",
+                "plan.toml",
+                "--render-dir",
+                "renders",
+                "--output",
+                "out.wav",
+                "--terminal-padding-policy",
+                "unknown",
+            ]
+        )
+    assert invalid_choice.value.code == 2

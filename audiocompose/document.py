@@ -24,6 +24,7 @@ from .document_contract import (
 from .errors import DocumentComposeError, HandoffValidationError, IntegrationError
 from .integrations.renderplan_metadata import RENDER_DIAGNOSTICS_FILENAME
 from .progress import CompositionProgressCallback
+from .speech_boundaries import TerminalPaddingPolicy
 
 _DOCUMENT_REPORT_FORMAT = "audiocompose" + "-document-report"
 _DOCUMENT_RESULT_FORMAT = "audiocompose" + "-document-result"
@@ -362,6 +363,9 @@ class DocumentComposeRequest:
     force: bool = False
     emphasis_policy: Literal["segment_fallback", "strict"] = "segment_fallback"
 
+    terminal_padding_policy: TerminalPaddingPolicy = "retain_exact_zero_suffix"
+    pause_credit_policy_id: str | None = None
+
     @property
     def workspace(self) -> Path:
         return self.context.workspace
@@ -502,6 +506,8 @@ class DocumentComposeResult:
             "sha256": self.sha256,
             "diagnostics": [dict(item) for item in self.diagnostics],
             "runtime": dict(self.runtime),
+            "terminal_padding_policy": self.request.terminal_padding_policy,
+            "pause_credit_policy_id": self.request.pause_credit_policy_id,
         }
 
 
@@ -564,6 +570,8 @@ def _document_report_text(report: dict[str, Any]) -> str:
         "render_diagnostics_sha256",
         "pause_policy_id",
         "pause_policy_provenance",
+        "terminal_padding_policy",
+        "pause_credit_policy_id",
         "output_policy_id",
         "audiojob_id",
         "audiojob_schema_version",
@@ -689,11 +697,13 @@ def compose_document(
     save_audiojob: str | Path | None = None,
     force: bool = False,
     emphasis_policy: Literal["segment_fallback", "strict"] = "segment_fallback",
+    terminal_padding_policy: TerminalPaddingPolicy = "retain_exact_zero_suffix",
     on_progress: CompositionProgressCallback | None = None,
 ) -> DocumentComposeResult:
     """Verify and compose one rendered SSMD document bundle using its selected variant."""
     from .composer import Composer
     from .errors import MediaResolutionError, PausePolicyError
+    from .integrations.renderplan import PAUSE_TAIL_CREDIT_POLICY_ID
     from .integrations.voicerender import (
         PausePolicy,
         load_pause_policy,
@@ -740,6 +750,8 @@ def compose_document(
         pause_policy_provenance=pause_provenance,
         force=force,
         emphasis_policy=emphasis_policy,
+        terminal_padding_policy=terminal_padding_policy,
+        pause_credit_policy_id=PAUSE_TAIL_CREDIT_POLICY_ID,
     )
 
     runtime: dict[str, float] = {}
@@ -756,6 +768,7 @@ def compose_document(
             default_role=getattr(context.profile, "default_role", ""),
             media_root=context.media_root,
             emphasis_policy=emphasis_policy,
+            terminal_padding_policy=terminal_padding_policy,
         )
         runtime["materialization_seconds"] = time.perf_counter() - materialization_started
     except PausePolicyError as exc:
@@ -819,6 +832,8 @@ def compose_document(
         "render_diagnostics_sha256": diagnostics_sha256,
         "pause_policy_id": selected_pause_policy.policy_id,
         "pause_policy_provenance": pause_provenance,
+        "terminal_padding_policy": terminal_padding_policy,
+        "pause_credit_policy_id": PAUSE_TAIL_CREDIT_POLICY_ID,
         "output_policy_id": policy_id,
         "audiojob_id": job_id,
         "audiojob_schema_version": schema_version,

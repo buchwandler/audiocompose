@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from .bundle_contract import BundleComposeError, BundleKind, load_bundle_identity
+from .speech_boundaries import TerminalPaddingPolicy
 
 ClipPolicy = Literal["clamp", "warn", "error"]
 PeakPolicy = Literal["reduce_gain", "error"]
@@ -42,6 +43,7 @@ class BundleComposeOptions:
     output_root: str | Path | None = None
     media_root: str | Path | None = None
     emphasis_policy: EmphasisPolicy = "segment_fallback"
+    terminal_padding_policy: TerminalPaddingPolicy = "retain_exact_zero_suffix"
     sample_rate: int | None = None
     clip_policy: ClipPolicy | None = None
     target_lufs: float | None = None
@@ -111,6 +113,7 @@ def compose_bundle(
                 fail_fast=selected.fail_fast,
                 emphasis_policy=selected.emphasis_policy,
                 on_progress=on_progress,
+                terminal_padding_policy=selected.terminal_padding_policy,
             )
         except BookComposeError as exc:
             translated = _translate_stage_error(exc)
@@ -151,6 +154,7 @@ def compose_bundle(
                 force=selected.force,
                 emphasis_policy=selected.emphasis_policy,
                 on_progress=on_progress,
+                terminal_padding_policy=selected.terminal_padding_policy,
             )
         except DocumentComposeError as exc:
             translated = _translate_stage_error(exc)

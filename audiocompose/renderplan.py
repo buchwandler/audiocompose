@@ -35,7 +35,7 @@ class RenderPlanComposeRequest:
     output_policy: OutputPolicy | None = None
     save_audiojob: Path | None = None
     emphasis_policy: EmphasisPolicy = "segment_fallback"
-    terminal_padding_policy: TerminalPaddingPolicy = "preserve"
+    terminal_padding_policy: TerminalPaddingPolicy = "retain_exact_zero_suffix"
 
     def __post_init__(self) -> None:
         for name in ("plan", "render_dir", "output"):
@@ -59,6 +59,7 @@ class RenderPlanComposeResult:
     timeline: tuple[Mapping[str, Any], ...]
     diagnostics: tuple[CompositionDiagnostic, ...]
     audiojob: Path | None = None
+    terminal_padding_policy: TerminalPaddingPolicy = "retain_exact_zero_suffix"
 
     runtime: Mapping[str, float] = field(default_factory=dict, compare=False)
 
@@ -72,6 +73,7 @@ class RenderPlanMemoryComposeResult:
     composition: CompositionResult
     warnings: tuple[str, ...] = ()
     timeline: tuple[Mapping[str, Any], ...] = ()
+    terminal_padding_policy: TerminalPaddingPolicy = "retain_exact_zero_suffix"
 
 
 def _timeline(job: AudioJob, composition: CompositionResult) -> tuple[Mapping[str, Any], ...]:
@@ -144,7 +146,7 @@ def compose_renderplan_memory(
     media_root: str | Path | None = None,
     output_policy: OutputPolicy | None = None,
     emphasis_policy: EmphasisPolicy = "segment_fallback",
-    terminal_padding_policy: TerminalPaddingPolicy = "preserve",
+    terminal_padding_policy: TerminalPaddingPolicy = "retain_exact_zero_suffix",
     on_progress: CompositionProgressCallback | None = None,
 ) -> RenderPlanMemoryComposeResult:
     """Compose rendered speech buffers against a RenderPlan without writing files."""
@@ -164,6 +166,7 @@ def compose_renderplan_memory(
         composition=composition,
         warnings=warnings,
         timeline=_timeline(job, composition),
+        terminal_padding_policy=terminal_padding_policy,
     )
 
 
@@ -186,7 +189,7 @@ def compose_renderplan(
     output_policy: OutputPolicy | None = None,
     save_audiojob: str | Path | None = None,
     emphasis_policy: EmphasisPolicy = "segment_fallback",
-    terminal_padding_policy: TerminalPaddingPolicy = "preserve",
+    terminal_padding_policy: TerminalPaddingPolicy = "retain_exact_zero_suffix",
     on_progress: CompositionProgressCallback | None = None,
 ) -> RenderPlanComposeResult: ...
 
@@ -245,7 +248,7 @@ def compose_renderplan(
             terminal_padding_policy=(
                 terminal_padding_policy
                 if terminal_padding_policy is not None
-                else "preserve"
+                else "retain_exact_zero_suffix"
             ),
         )
 
@@ -294,6 +297,7 @@ def compose_renderplan(
         diagnostics=_emphasis_diagnostics(job),
         runtime=runtime,
         audiojob=Path(audiojob_path) if audiojob_path is not None else None,
+        terminal_padding_policy=request.terminal_padding_policy,
     )
 
 

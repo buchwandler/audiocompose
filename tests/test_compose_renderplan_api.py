@@ -365,6 +365,7 @@ def test_package_root_exports_api_and_request_object_is_supported(tmp_path, exac
         "audiocompose.terminal-padding.exact-zero-suffix.v1"
     )
 
+
 def test_cli_handler_calls_public_compose_function(monkeypatch, tmp_path, capsys):
     diagnostic = CompositionDiagnostic(
         code="emphasis.segment_fallback",
@@ -580,7 +581,6 @@ def test_memory_composition_accepts_say_as_and_exposes_producer_handoff():
     ]
 
 
-
 def test_memory_composition_supports_terminal_padding_policy(exact_zero_padding_api) -> None:
     speech = _speech()
     plan = _plan(speech)
@@ -597,3 +597,4 @@ def test_memory_composition_supports_terminal_padding_policy(exact_zero_padding_
 
     assert len(result.audio) == 2
     assert result.timeline[0]["end_sample"] == 2
+    assert result.terminal_padding_policy == "remove_exact_zero_suffix"

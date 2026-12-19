@@ -105,9 +105,9 @@ def _parser() -> argparse.ArgumentParser:
     )
     compose_renderplan.add_argument(
         "--terminal-padding-policy",
-        choices=("preserve", "remove_exact_zero_suffix"),
-        default="preserve",
-        help="terminal zero-suffix policy (default: preserve)",
+        choices=("preserve", "remove_exact_zero_suffix", "retain_exact_zero_suffix"),
+        default="retain_exact_zero_suffix",
+        help="terminal zero-suffix policy (default: retain_exact_zero_suffix)",
     )
     compose_renderplan.add_argument(
         "--save-audiojob", help="optional directory for saving the intermediate AudioJob"
@@ -147,6 +147,12 @@ def _parser() -> argparse.ArgumentParser:
     bundle_compose.add_argument(
         "--emphasis-policy", choices=("segment_fallback", "strict"), default="segment_fallback"
     )
+    bundle_compose.add_argument(
+        "--terminal-padding-policy",
+        choices=("preserve", "remove_exact_zero_suffix", "retain_exact_zero_suffix"),
+        default="retain_exact_zero_suffix",
+        help="terminal zero-suffix policy (default: retain_exact_zero_suffix)",
+    )
     bundle_compose.add_argument("--sample-rate", type=int)
     bundle_compose.add_argument("--clip-policy", choices=("clamp", "warn", "error"))
     bundle_compose.add_argument("--target-lufs", type=float)
@@ -173,6 +179,11 @@ def _parser() -> argparse.ArgumentParser:
     bundle_variants.add_argument("--renderplan-root", help="override RenderPlan variants root")
     bundle_variants.add_argument("--voicerender-root", help="override VoiceRender output root")
     bundle_variants.add_argument("--output-root", help="override AudioCompose output root")
+    bundle_variants.add_argument(
+        "--terminal-padding-policy",
+        choices=("preserve", "remove_exact_zero_suffix", "retain_exact_zero_suffix"),
+        help="compare composition readiness against this terminal zero-suffix policy",
+    )
     _add_json(bundle_variants)
     analyze = subparsers.add_parser("analyze")
     analyze.add_argument("input")
@@ -592,6 +603,7 @@ def main(argv: list[str] | None = None) -> int:
                 renderplan_root=args.renderplan_root,
                 voicerender_root=args.voicerender_root,
                 output_root=args.output_root,
+                terminal_padding_policy=args.terminal_padding_policy,
             )
             if args.json:
                 print(json.dumps(variants_result.to_dict(), indent=2, sort_keys=True))
@@ -629,6 +641,7 @@ def main(argv: list[str] | None = None) -> int:
                     output_root=args.output_root,
                     media_root=args.media_root,
                     emphasis_policy=args.emphasis_policy,
+                    terminal_padding_policy=args.terminal_padding_policy,
                     sample_rate=args.sample_rate,
                     clip_policy=args.clip_policy,
                     target_lufs=args.target_lufs,
@@ -663,6 +676,7 @@ def main(argv: list[str] | None = None) -> int:
                 output_root=args.output_root,
                 media_root=args.media_root,
                 emphasis_policy=args.emphasis_policy,
+                terminal_padding_policy=args.terminal_padding_policy,
                 sample_rate=args.sample_rate,
                 clip_policy=args.clip_policy,
                 target_lufs=args.target_lufs,

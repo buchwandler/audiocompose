@@ -32,6 +32,10 @@ AUDIOCOMPOSE_TERMINAL_PADDING_SUFFIX_START_SAMPLE = (
 AUDIOCOMPOSE_TERMINAL_PADDING_SUFFIX_FRAMES = "audiocompose.terminal_padding.suffix_frames"
 AUDIOCOMPOSE_TERMINAL_PADDING_ALL_ZERO = "audiocompose.terminal_padding.all_zero"
 AUDIOCOMPOSE_TERMINAL_PADDING_REMOVED = "audiocompose.terminal_padding.removed"
+AUDIOCOMPOSE_TERMINAL_PADDING_REMOVED_FRAMES = "audiocompose.terminal_padding.removed_frames"
+AUDIOCOMPOSE_TERMINAL_PADDING_RETAINED_FRAMES = "audiocompose.terminal_padding.retained_frames"
+AUDIOCOMPOSE_TERMINAL_PADDING_CREDITABLE_FRAMES = "audiocompose.terminal_padding.creditable_frames"
+AUDIOCOMPOSE_TERMINAL_PADDING_EVIDENCE_STATUS = "audiocompose.terminal_padding.evidence_status"
 AUDIOCOMPOSE_SPEECH_BOUNDARY_INPUT_FRAMES = "audiocompose.speech_boundary.input_frames"
 AUDIOCOMPOSE_SPEECH_BOUNDARY_OUTPUT_FRAMES = "audiocompose.speech_boundary.output_frames"
 AUDIOCOMPOSE_SPEECH_BOUNDARY_REMOVED_FRAMES = "audiocompose.speech_boundary.removed_frames"
@@ -77,12 +81,18 @@ AUDIOCOMPOSE_SPEECH_BOUNDARY_APPLIED_FLOOR_MARGIN_DB = (
 )
 AUDIOCOMPOSE_SPEECH_BOUNDARY_SEARCH_EXHAUSTED = "audiocompose.speech_boundary.search_exhausted"
 AUDIOCOMPOSE_PAUSE_TARGET_SECONDS = "renderplan.pause.target_seconds"
+AUDIOCOMPOSE_PAUSE_TARGET_FRAMES = "audiocompose.pause.target_frames"
+AUDIOCOMPOSE_PAUSE_CREDITED_FRAMES = "audiocompose.pause.credited_frames"
+AUDIOCOMPOSE_PAUSE_GENERATED_FRAMES = "audiocompose.pause.generated_frames"
+AUDIOCOMPOSE_PAUSE_EXCESS_FRAMES = "audiocompose.pause.excess_frames"
+AUDIOCOMPOSE_PAUSE_OUTPUT_SAMPLE_RATE = "audiocompose.pause.output_sample_rate"
 AUDIOCOMPOSE_PAUSE_ESTIMATED_PRECEDING_TAIL_SECONDS = (
     "audiocompose.pause.estimated_preceding_tail_seconds"
 )
 AUDIOCOMPOSE_PAUSE_APPLIED_TAIL_CREDIT_SECONDS = "audiocompose.pause.applied_tail_credit_seconds"
 AUDIOCOMPOSE_PAUSE_GENERATED_SECONDS = "audiocompose.pause.generated_seconds"
 AUDIOCOMPOSE_PAUSE_TAIL_CREDIT_POLICY = "audiocompose.pause.tail_credit_policy"
+AUDIOCOMPOSE_PAUSE_TAIL_CREDIT_EVIDENCE = "audiocompose.pause.tail_credit_evidence"
 AUDIOCOMPOSE_PAUSE_TAIL_CREDIT_POLICY_SOURCE = "audiocompose.pause_tail_credit_policy"
 
 RENDER_DIAGNOSTICS_FILENAME = "render-diagnostics.json"

@@ -40,6 +40,7 @@ from audiocompose.book import (
     resolve_book,
 )
 from audiocompose.integrations.renderplan_metadata import (
+    AUDIOCOMPOSE_TERMINAL_PADDING_POLICY,
     RENDER_DIAGNOSTICS_FILENAME,
     VOICERENDER_DIAGNOSTICS_SHA256,
 )
@@ -88,6 +89,7 @@ def _fixture_book(
     *,
     emphasis_controls=(),
     profile_pauses: RenderPausePolicy | None = None,
+    terminal_padding_frames: int = 0,
     source_pause: str | None = None,
     render_role: str = "narrator",
     source_voice: str | None = None,
@@ -162,13 +164,19 @@ def _fixture_book(
         render_dir = voice_variant / chapter_id
         render_dir.mkdir()
         wav_path = render_dir / speech.wav
-        write_wav(wav_path, np.full(32, source_number / 100.0, dtype=np.float32), 16_000)
+        audio = np.concatenate(
+            (
+                np.full(32, source_number / 100.0, dtype=np.float32),
+                np.zeros(terminal_padding_frames, dtype=np.float32),
+            )
+        )
+        write_wav(wav_path, audio, 16_000)
         artifact = SpeechArtifact(
             segment_number=speech.number,
             segment_id=speech.segment_id or speech.computed_id(),
             wav=speech.wav,
             sha256="sha256:" + hashlib.sha256(wav_path.read_bytes()).hexdigest(),
-            frames=32,
+            frames=len(audio),
             sample_rate=16_000,
             channels=1,
         )
@@ -223,6 +231,137 @@ def _fixture_book(
     )
     save_renderplan_set(plan_variant / "renderplan-set.toml", index)
     return workspace, variant, plan_variant, tuple(chapters)
+
+
+def test_book_propagates_terminal_padding_policy_to_report_job_and_wav(tmp_path, monkeypatch):
+    try:
+        import tomllib
+    except ImportError:  # pragma: no cover - Python 3.10
+        import tomli as tomllib
+
+    from audiocompose import OutputPolicy, Silence, compose_book
+    from audiocompose.job import load_job
+
+    workspace, variant, _, _ = _fixture_book(
+        tmp_path, source_numbers=(5,), terminal_padding_frames=3_000
+    )
+    result = compose_book(
+        workspace,
+        variant=variant,
+        output_policy=OutputPolicy(sample_rate=16_000),
+        terminal_padding_policy="retain_exact_zero_suffix",
+    )
+
+    chapter = result.outcomes[0]
+    assert chapter.status == "written"
+    assert chapter.frames == 6_032
+    assert chapter.terminal_padding_policy == "retain_exact_zero_suffix"
+    assert result.to_dict()["terminal_padding_policy"] == "retain_exact_zero_suffix"
+    report = tomllib.loads(result.report_path.read_text(encoding="utf-8"))
+    assert report["terminal_padding_policy"] == "retain_exact_zero_suffix"
+    assert report["pause_credit_policy_id"] == "audiocompose.pause-tail-credit.v3"
+    assert result.to_dict()["pause_credit_policy_id"] == "audiocompose.pause-tail-credit.v3"
+    assert report["item"][0]["terminal_padding_policy"] == "retain_exact_zero_suffix"
+    job = load_job(workspace / "audiocompose" / variant / chapter.audiojob)
+    assert job.source[AUDIOCOMPOSE_TERMINAL_PADDING_POLICY] == (
+        "audiocompose.terminal-padding.retain-exact-zero-suffix.v1"
+    )
+    speech_clip = next(item for item in job.items if hasattr(item, "source"))
+    speech, _ = speech_clip.source.load()
+    assert len(speech) == 2_432
+    pause = job.items[-1]
+    assert isinstance(pause, Silence)
+    assert pause.metadata["audiocompose.pause.credited_frames"] == 2_400
+    assert pause.metadata["audiocompose.pause.generated_frames"] == 1_600
+
+    output_path = workspace / "audiocompose" / variant / "chapter-0005.wav"
+    previous_output = output_path.read_bytes()
+    stale = compose_book(
+        workspace,
+        variant=variant,
+        output_policy=OutputPolicy(sample_rate=16_000),
+        terminal_padding_policy="preserve",
+    )
+    assert stale.outcomes[0].status == "failed"
+    assert stale.outcomes[0].error_code == "output.exists"
+    assert output_path.read_bytes() == previous_output
+
+    forced = compose_book(
+        workspace,
+        variant=variant,
+        output_policy=OutputPolicy(sample_rate=16_000),
+        terminal_padding_policy="preserve",
+        force=True,
+    )
+    assert forced.outcomes[0].status == "written"
+    assert forced.outcomes[0].frames == 9_032
+
+    from audiocompose.integrations import renderplan as renderplan_integration
+
+    previous_output = output_path.read_bytes()
+    monkeypatch.setattr(
+        renderplan_integration,
+        "PAUSE_TAIL_CREDIT_POLICY_ID",
+        "audiocompose.pause-tail-credit.test.v99",
+    )
+    stale_credit = compose_book(
+        workspace,
+        variant=variant,
+        output_policy=OutputPolicy(sample_rate=16_000),
+        terminal_padding_policy="preserve",
+    )
+    assert stale_credit.outcomes[0].status == "failed"
+    assert stale_credit.outcomes[0].error_code == "output.exists"
+    assert output_path.read_bytes() == previous_output
+    forced_credit = compose_book(
+        workspace,
+        variant=variant,
+        output_policy=OutputPolicy(sample_rate=16_000),
+        terminal_padding_policy="preserve",
+        force=True,
+    )
+    assert forced_credit.outcomes[0].status == "written"
+
+
+def test_scoped_policy_change_preserves_unselected_book_output(tmp_path):
+    import tomllib
+
+    from audiocompose import OutputPolicy, compose_book
+    from audiocompose.variants import list_bundle_variants
+
+    workspace, variant, _, _ = _fixture_book(tmp_path, source_numbers=(5, 6))
+    initial = compose_book(
+        workspace,
+        variant=variant,
+        output_policy=OutputPolicy(sample_rate=16_000),
+        terminal_padding_policy="preserve",
+    )
+    assert initial.written == 2
+
+    chapter_six_output = workspace / "audiocompose" / variant / "chapter-0006.wav"
+    previous_output = chapter_six_output.read_bytes()
+    changed = compose_book(
+        workspace,
+        variant=variant,
+        chapters="5",
+        output_policy=OutputPolicy(sample_rate=16_000),
+        terminal_padding_policy="retain_exact_zero_suffix",
+        force=True,
+    )
+    assert changed.written == 1
+    assert chapter_six_output.read_bytes() == previous_output
+
+    report = tomllib.loads(
+        (workspace / "audiocompose" / variant / "compose-report.toml").read_text(encoding="utf-8")
+    )
+    chapter_six = next(item for item in report["item"] if item["id"] == "chapter-0006")
+    assert chapter_six["status"] == "written"
+    assert chapter_six["terminal_padding_policy"] == "preserve"
+    readiness = list_bundle_variants(
+        workspace, terminal_padding_policy="retain_exact_zero_suffix"
+    ).variants[0]
+    assert readiness.compose_status == "stale"
+    assert "chapter-0006" in readiness.compose_error
 
 
 def test_renderprofile_pause_policy_is_derived_recorded_and_persisted(tmp_path):
@@ -1262,7 +1401,6 @@ def test_reuse_requires_current_policy_and_valid_audiojob_identity(tmp_path):
     report_text = report_text.replace(
         f'audiocompose_version = "{old_version}"',
         'audiocompose_version = "0.0.0-stale"',
-        1,
     )
     report_path.write_text(report_text, encoding="utf-8")
     stale_version = compose_book(workspace, variant=variant, pause_policy=changed_policy)

@@ -23,15 +23,23 @@ from typing import Any, Literal
 
 from ..errors import HandoffValidationError, IntegrationError, PausePolicyError
 from ..model import OutputPolicy, Silence
+from ..speech_boundaries import TerminalPaddingPolicy
 from .renderplan import (
     MediaResolver,
-    _pause_durations,
+    _pause_frame_accounting,
+    _PauseCreditEvidence,
     _ValidatedControlOwnership,
     materialize_renderplan_job,
 )
 from .renderplan_metadata import (
     AUDIOCOMPOSE_PAUSE_APPLIED_TAIL_CREDIT_SECONDS,
+    AUDIOCOMPOSE_PAUSE_CREDITED_FRAMES,
+    AUDIOCOMPOSE_PAUSE_EXCESS_FRAMES,
+    AUDIOCOMPOSE_PAUSE_GENERATED_FRAMES,
     AUDIOCOMPOSE_PAUSE_GENERATED_SECONDS,
+    AUDIOCOMPOSE_PAUSE_OUTPUT_SAMPLE_RATE,
+    AUDIOCOMPOSE_PAUSE_TAIL_CREDIT_EVIDENCE,
+    AUDIOCOMPOSE_PAUSE_TARGET_FRAMES,
     AUDIOCOMPOSE_PAUSE_TARGET_SECONDS,
     RENDER_DIAGNOSTICS_FILENAME,
 )
@@ -547,6 +555,30 @@ def _render_pause_role(flow: tuple[Any, ...], index: int, default_role: str) -> 
     return default_role
 
 
+def _pause_credit_from_metadata(value: Any) -> _PauseCreditEvidence | None:
+    if not isinstance(value, Mapping) or value.get("status") != "eligible":
+        return None
+    occurrence = value.get("speech_occurrence")
+    if not isinstance(occurrence, Mapping):
+        return None
+    segment_number = occurrence.get("segment_number")
+    segment_id = occurrence.get("segment_id")
+    sample_rate = value.get("sample_rate")
+    frames = value.get("frames")
+    reason = value.get("reason")
+    if (
+        type(segment_number) is not int
+        or not isinstance(segment_id, str)
+        or type(sample_rate) is not int
+        or type(frames) is not int
+        or not isinstance(reason, str)
+    ):
+        return None
+    return _PauseCreditEvidence(
+        (segment_number, segment_id), sample_rate, frames, "eligible", reason
+    )
+
+
 def _apply_pause_policy(
     job: Any,
     plan: Any,
@@ -583,13 +615,54 @@ def _apply_pause_policy(
                     role=role,
                     where=f"RenderPlan pause {plan_item.pause_id or index}",
                 )
-        applied_credit_seconds, generated_seconds = _pause_durations(target_seconds)
+        output_sample_rate = job.output.sample_rate
+        evidence_value = job_item.metadata.get(AUDIOCOMPOSE_PAUSE_TAIL_CREDIT_EVIDENCE)
+        preceding_evidence = _pause_credit_from_metadata(evidence_value)
+        target_frames, credit_frames, generated_frames, excess_frames = _pause_frame_accounting(
+            target_seconds, output_sample_rate, preceding_evidence
+        )
+        applied_credit_seconds = credit_frames / output_sample_rate
+        generated_seconds = generated_frames / output_sample_rate
+        if isinstance(evidence_value, Mapping):
+            credit_metadata = dict(evidence_value)
+        else:
+            credit_metadata = {
+                "speech_occurrence": None,
+                "sample_rate": None,
+                "frames": 0,
+                "status": "ineligible",
+                "reason": "missing_credit_evidence",
+            }
+        if credit_metadata["status"] == "eligible" and preceding_evidence is None:
+            credit_metadata.update(
+                {"frames": 0, "status": "ineligible", "reason": "invalid_credit_evidence"}
+            )
+        elif (
+            preceding_evidence is not None and preceding_evidence.sample_rate != output_sample_rate
+        ):
+            credit_metadata.update(
+                {"frames": 0, "status": "ineligible", "reason": "output_sample_rate_mismatch"}
+            )
+        credit_metadata.update(
+            {
+                "target_frames": target_frames,
+                "applied_frames": credit_frames,
+                "generated_frames": generated_frames,
+                "excess_frames": excess_frames,
+            }
+        )
         metadata = dict(job_item.metadata)
         metadata.update(
             {
                 AUDIOCOMPOSE_PAUSE_TARGET_SECONDS: target_seconds,
+                AUDIOCOMPOSE_PAUSE_TARGET_FRAMES: target_frames,
+                AUDIOCOMPOSE_PAUSE_OUTPUT_SAMPLE_RATE: output_sample_rate,
                 AUDIOCOMPOSE_PAUSE_APPLIED_TAIL_CREDIT_SECONDS: applied_credit_seconds,
+                AUDIOCOMPOSE_PAUSE_CREDITED_FRAMES: credit_frames,
                 AUDIOCOMPOSE_PAUSE_GENERATED_SECONDS: generated_seconds,
+                AUDIOCOMPOSE_PAUSE_GENERATED_FRAMES: generated_frames,
+                AUDIOCOMPOSE_PAUSE_EXCESS_FRAMES: excess_frames,
+                AUDIOCOMPOSE_PAUSE_TAIL_CREDIT_EVIDENCE: credit_metadata,
             }
         )
         items.append(dataclass_replace(job_item, seconds=generated_seconds, metadata=metadata))
@@ -615,6 +688,7 @@ def materialize_voicerender_job(
     media_resolver: MediaResolver | None = None,
     media_root: str | Path | None = None,
     emphasis_policy: Literal["segment_fallback", "strict"] = "strict",
+    terminal_padding_policy: TerminalPaddingPolicy = "retain_exact_zero_suffix",
 ) -> Any:
     """Validate the UtterPlan → RenderPlan → manifest handoff and materialize it.
 
@@ -682,6 +756,7 @@ def materialize_voicerender_job(
         media_resolver=media_resolver,
         media_root=media_root,
         emphasis_policy=emphasis_policy,
+        terminal_padding_policy=terminal_padding_policy,
         _control_ownership=control_ownership,
     )
     if policy is None:

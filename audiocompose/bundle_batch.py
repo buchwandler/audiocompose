@@ -16,6 +16,7 @@ from .bundle import (
     compose_bundle,
 )
 from .bundle_contract import BundleKind
+from .speech_boundaries import TerminalPaddingPolicy
 from .variants import (
     BundleVariant,
     ComposeStatus,
@@ -154,6 +155,7 @@ class BundleBatchComposeResult:
     exit_code: int
     error_code: str | None = None
     error_message: str | None = None
+    terminal_padding_policy: TerminalPaddingPolicy = "retain_exact_zero_suffix"
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -169,6 +171,7 @@ class BundleBatchComposeResult:
             ),
             "output_root": str(self.output_root) if self.output_root is not None else None,
             "force": self.force,
+            "terminal_padding_policy": self.terminal_padding_policy,
             "summary": self.summary.to_dict(),
             "variants": [variant.to_dict() for variant in self.variants],
             "error_code": self.error_code,
@@ -293,6 +296,7 @@ def _options_for_variant(
     output_root: str | Path | None,
     media_root: str | Path | None,
     emphasis_policy: EmphasisPolicy,
+    terminal_padding_policy: TerminalPaddingPolicy,
     sample_rate: int | None,
     clip_policy: ClipPolicy | None,
     target_lufs: float | None,
@@ -314,6 +318,7 @@ def _options_for_variant(
         output_root=output_root,
         media_root=media_root,
         emphasis_policy=emphasis_policy,
+        terminal_padding_policy=terminal_padding_policy,
         sample_rate=sample_rate,
         clip_policy=clip_policy,
         target_lufs=target_lufs,
@@ -336,6 +341,7 @@ def compose_bundle_batch(
     output_root: str | Path | None = None,
     media_root: str | Path | None = None,
     emphasis_policy: EmphasisPolicy = "segment_fallback",
+    terminal_padding_policy: TerminalPaddingPolicy = "retain_exact_zero_suffix",
     sample_rate: int | None = None,
     clip_policy: ClipPolicy | None = None,
     target_lufs: float | None = None,
@@ -355,6 +361,7 @@ def compose_bundle_batch(
             renderplan_root=renderplan_root,
             voicerender_root=voicerender_root,
             output_root=output_root,
+            terminal_padding_policy=terminal_padding_policy,
             chapter_selector=chapters,
         )
     except Exception as exc:
@@ -368,6 +375,7 @@ def compose_bundle_batch(
             voicerender_root=None,
             output_root=None,
             force=force,
+            terminal_padding_policy=terminal_padding_policy,
             variants=(),
             summary=_empty_summary(),
             exit_code=2,
@@ -383,6 +391,7 @@ def compose_bundle_batch(
             voicerender_root=listing.voicerender_root,
             output_root=listing.output_root,
             force=force,
+            terminal_padding_policy=terminal_padding_policy,
             variants=(),
             summary=_empty_summary(),
             exit_code=2,
@@ -413,6 +422,7 @@ def compose_bundle_batch(
             output_root=output_root,
             media_root=media_root,
             emphasis_policy=emphasis_policy,
+            terminal_padding_policy=terminal_padding_policy,
             sample_rate=sample_rate,
             clip_policy=clip_policy,
             target_lufs=target_lufs,
@@ -472,6 +482,7 @@ def compose_bundle_batch(
     try:
         final_listing = _inspect_bundle_variants(
             bundle,
+            terminal_padding_policy=terminal_padding_policy,
             renderplan_root=renderplan_root,
             voicerender_root=voicerender_root,
             output_root=output_root,
@@ -492,6 +503,7 @@ def compose_bundle_batch(
             voicerender_root=listing.voicerender_root,
             output_root=listing.output_root,
             force=force,
+            terminal_padding_policy=terminal_padding_policy,
             variants=tuple(outcomes),
             summary=summary,
             exit_code=2,
@@ -545,6 +557,7 @@ def compose_bundle_batch(
         voicerender_root=listing.voicerender_root,
         output_root=listing.output_root,
         force=force,
+        terminal_padding_policy=terminal_padding_policy,
         variants=final_outcomes,
         summary=summary,
         exit_code=exit_code,

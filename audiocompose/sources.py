@@ -8,6 +8,7 @@ from typing import Any
 import numpy as np
 
 from .errors import AudioValidationError
+from .speech_boundaries import TerminalPaddingEvidence, _terminal_padding_evidence
 from .wav import _as_finite_mono_float32, read_wav
 
 
@@ -61,8 +62,12 @@ class RenderedAudioBuffer:
     sample_rate: int
     word_timings: tuple[Mapping[str, Any], ...] = ()
     metadata: Mapping[str, Any] = field(default_factory=dict)
+    terminal_padding_evidence: TerminalPaddingEvidence | None = field(
+        init=False, default=None, repr=False, compare=False
+    )
 
     def __post_init__(self) -> None:
+        terminal_padding_evidence = _terminal_padding_evidence(np.asarray(self.audio))
         source = AudioBufferSource(self.audio, self.sample_rate)
         if not isinstance(self.word_timings, (tuple, list)) or any(
             not isinstance(timing, Mapping) for timing in self.word_timings
@@ -73,6 +78,7 @@ class RenderedAudioBuffer:
         object.__setattr__(self, "audio", source.audio)
         object.__setattr__(self, "word_timings", tuple(dict(item) for item in self.word_timings))
         object.__setattr__(self, "metadata", dict(self.metadata))
+        object.__setattr__(self, "terminal_padding_evidence", terminal_padding_evidence)
 
 
 @dataclass(frozen=True, slots=True)

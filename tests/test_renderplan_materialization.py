@@ -1165,7 +1165,12 @@ def test_persisted_and_memory_speech_preserve_unverified_tail_samples(
         return original_read_wav(path, *args, **kwargs)
 
     monkeypatch.setattr(adapter, "read_wav", counted_read_wav)
-    persisted = materialize_renderplan_job(plan, manifest, render_dir=tmp_path)
+    persisted = materialize_renderplan_job(
+        plan,
+        manifest,
+        render_dir=tmp_path,
+        terminal_padding_policy="preserve",
+    )
     assert read_paths == [wav_path]
     assert wav_path.read_bytes() == raw_bytes
     assert hashlib.sha256(wav_path.read_bytes()).hexdigest() == artifact.sha256.removeprefix(
@@ -1181,7 +1186,7 @@ def test_persisted_and_memory_speech_preserve_unverified_tail_samples(
     np.testing.assert_array_equal(persisted_audio, audio)
     assert persisted_clip.metadata["render_manifest.frames"] == 900
     assert persisted_clip.metadata[AUDIOCOMPOSE_SPEECH_BOUNDARY_POLICY] == (
-        "audiocompose.trailing-silence.v6"
+        "audiocompose.trailing-silence.v7"
     )
     assert persisted_clip.metadata[AUDIOCOMPOSE_SPEECH_BOUNDARY_INPUT_FRAMES] == 900
     assert persisted_clip.metadata[AUDIOCOMPOSE_SPEECH_BOUNDARY_OUTPUT_FRAMES] == 900
@@ -1204,7 +1209,11 @@ def test_persisted_and_memory_speech_preserve_unverified_tail_samples(
     assert persisted_clip.metadata[AUDIOCOMPOSE_SPEECH_BOUNDARY_ESTIMATED_TAIL_SECONDS] == 0
     occurrence = (speech.number, speech.segment_id or speech.computed_id())
     rendered = RenderedAudioBuffer(audio, sample_rate)
-    in_memory = materialize_renderplan_job(plan, rendered_speech={occurrence: rendered})
+    in_memory = materialize_renderplan_job(
+        plan,
+        rendered_speech={occurrence: rendered},
+        terminal_padding_policy="preserve",
+    )
     in_memory_clip = in_memory.items[0]
     assert isinstance(in_memory_clip, AudioClip)
     in_memory_audio, memory_rate = in_memory_clip.source.load()
@@ -1269,7 +1278,11 @@ def test_word_timing_start_after_old_trim_candidate_is_preserved(
     occurrence = (speech.number, speech.segment_id or speech.computed_id())
     rendered = RenderedAudioBuffer(audio, 1_000, word_timings=(timing,))
 
-    job = materialize_renderplan_job(plan, rendered_speech={occurrence: rendered})
+    job = materialize_renderplan_job(
+        plan,
+        rendered_speech={occurrence: rendered},
+        terminal_padding_policy="preserve",
+    )
 
     clip = job.items[0]
     assert isinstance(clip, AudioClip)
@@ -1337,12 +1350,12 @@ def test_policy_and_materializer_versions_change_audiojob_identity(
     plan = _plan(speech)
     manifest = _manifest(plan, [artifact])
     original = materialize_renderplan_job(plan, manifest, render_dir=tmp_path)
-    assert original.source[AUDIOCOMPOSE_MATERIALIZER] == "renderplan.v3"
+    assert original.source[AUDIOCOMPOSE_MATERIALIZER] == "renderplan.v4"
     assert original.source[AUDIOCOMPOSE_SPEECH_BOUNDARY_POLICY] == (
-        "audiocompose.trailing-silence.v6"
+        "audiocompose.trailing-silence.v7"
     )
     assert original.source[AUDIOCOMPOSE_PAUSE_TAIL_CREDIT_POLICY_SOURCE] == (
-        "audiocompose.pause-tail-credit.v2"
+        "audiocompose.pause-tail-credit.v3"
     )
 
     monkeypatch.setattr(adapter, "SPEECH_BOUNDARY_POLICY_ID", "audiocompose.trailing-silence.test")
@@ -1402,6 +1415,7 @@ def test_explicit_pause_uses_conditioned_speech_boundary_and_estimate_matches(
         _manifest(plan, artifacts),
         render_dir=tmp_path,
         output_policy=OutputPolicy(sample_rate=sample_rate),
+        terminal_padding_policy="preserve",
     )
     composition = Composer().compose(job)
     estimate = estimate_composition(job)
@@ -1487,10 +1501,10 @@ def test_unverified_tail_generates_full_requested_pause(
     )
     assert silence.metadata[AUDIOCOMPOSE_PAUSE_GENERATED_SECONDS] == expected_generated_seconds
     assert silence.metadata[AUDIOCOMPOSE_PAUSE_TAIL_CREDIT_POLICY] == (
-        "audiocompose.pause-tail-credit.v2"
+        "audiocompose.pause-tail-credit.v3"
     )
     assert job.source[AUDIOCOMPOSE_PAUSE_TAIL_CREDIT_POLICY_SOURCE] == (
-        "audiocompose.pause-tail-credit.v2"
+        "audiocompose.pause-tail-credit.v3"
     )
 
 
@@ -1535,9 +1549,7 @@ def test_external_audio_between_speech_and_pause_blocks_tail_credit(tmp_path: Pa
     write_wav(media_root / "music.wav", np.full(100, 0.2, dtype=np.float32), sample_rate)
     pause = PauseItem(duration_ms=500, reason="sentence").with_identity()
     plan = _plan(speech, _audio("music.wav"), pause)
-    audio = np.concatenate(
-        (np.full(300, 0.5, dtype=np.float32), np.full(100, 0.0001, dtype=np.float32))
-    )
+    audio = np.concatenate((np.full(300, 0.5, dtype=np.float32), np.zeros(400, dtype=np.float32)))
     occurrence = (speech.number, speech.segment_id or speech.computed_id())
 
     job = materialize_renderplan_job(
@@ -1545,6 +1557,7 @@ def test_external_audio_between_speech_and_pause_blocks_tail_credit(tmp_path: Pa
         rendered_speech={occurrence: RenderedAudioBuffer(audio, sample_rate)},
         media_root=media_root,
         output_policy=OutputPolicy(sample_rate=sample_rate),
+        terminal_padding_policy="retain_exact_zero_suffix",
     )
 
     silence = job.items[-1]
@@ -1552,6 +1565,9 @@ def test_external_audio_between_speech_and_pause_blocks_tail_credit(tmp_path: Pa
     assert silence.seconds == 0.5
     assert silence.metadata["audiocompose.pause.estimated_preceding_tail_seconds"] == 0
     assert silence.metadata["audiocompose.pause.applied_tail_credit_seconds"] == 0
+    assert silence.metadata["audiocompose.pause.tail_credit_evidence"]["reason"] == (
+        "intervening_audio_item"
+    )
 
 
 def test_adjacent_speech_items_do_not_create_pause_or_trim_tail_again() -> None:
@@ -1669,7 +1685,6 @@ def test_external_audio_with_silence_is_not_speech_conditioned(tmp_path: Path) -
     np.testing.assert_array_equal(resolved_audio, media_audio)
 
 
-
 def test_exact_zero_suffix_opt_in_keeps_pause_separate_and_records_policy(
     tmp_path: Path, exact_zero_padding_api
 ) -> None:
@@ -1740,3 +1755,347 @@ def test_exact_zero_suffix_opt_in_revalidates_word_timing_starts(exact_zero_padd
             rendered_speech={occurrence: rendered},
             terminal_padding_policy="remove_exact_zero_suffix",
         )
+
+
+def test_retain_exact_zero_suffix_uses_preconversion_rendered_evidence() -> None:
+    subnormal = np.nextafter(np.float64(0), np.float64(1))
+    audio = np.concatenate(
+        (np.array([0.5, subnormal], dtype=np.float64), np.zeros(398, dtype=np.float64))
+    )
+    speech = _speech()
+    plan = _plan(speech)
+    occurrence = (speech.number, speech.segment_id or speech.computed_id())
+    rendered = RenderedAudioBuffer(audio, 1_000)
+
+    job = materialize_renderplan_job(
+        plan,
+        rendered_speech={occurrence: rendered},
+        terminal_padding_policy="retain_exact_zero_suffix",
+    )
+
+    clip = job.items[0]
+    assert isinstance(clip, AudioClip)
+    conditioned, sample_rate = clip.source.load()
+    assert sample_rate == 1_000
+    assert len(conditioned) == 152
+    assert clip.metadata["audiocompose.terminal_padding.suffix_frames"] == 398
+    assert clip.metadata["audiocompose.terminal_padding.retained_frames"] == 150
+    assert clip.metadata["audiocompose.terminal_padding.removed_frames"] == 248
+    assert clip.metadata["audiocompose.terminal_padding.creditable_frames"] == 150
+    assert clip.metadata["audiocompose.terminal_padding.evidence_status"] == "verified"
+
+
+def test_pause_credit_evidence_is_typed_occurrence_specific_and_consumed_once() -> None:
+    from audiocompose.integrations.renderplan_metadata import (
+        AUDIOCOMPOSE_PAUSE_TAIL_CREDIT_EVIDENCE,
+    )
+
+    sample_rate = 1_000
+    speech = _speech()
+    first_pause = PauseItem(duration_ms=500, reason="sentence").with_identity()
+    second_pause = PauseItem(duration_ms=200, reason="capacity").with_identity()
+    plan = _plan(speech, first_pause, second_pause)
+    audio = np.concatenate((np.full(300, 0.5, dtype=np.float32), np.zeros(400, dtype=np.float32)))
+    occurrence = (speech.number, speech.segment_id or speech.computed_id())
+
+    job = materialize_renderplan_job(
+        plan,
+        rendered_speech={occurrence: RenderedAudioBuffer(audio, sample_rate)},
+        output_policy=OutputPolicy(sample_rate=sample_rate),
+        terminal_padding_policy="retain_exact_zero_suffix",
+    )
+
+    first_evidence = job.items[1].metadata[AUDIOCOMPOSE_PAUSE_TAIL_CREDIT_EVIDENCE]
+    second_evidence = job.items[2].metadata[AUDIOCOMPOSE_PAUSE_TAIL_CREDIT_EVIDENCE]
+    assert first_evidence["speech_occurrence"] == {
+        "segment_number": speech.number,
+        "segment_id": speech.segment_id,
+    }
+    assert first_evidence["sample_rate"] == sample_rate
+    assert first_evidence["frames"] == 150
+    assert first_evidence["status"] == "eligible"
+    assert first_evidence["reason"] == "eligible"
+    assert first_evidence["target_frames"] == 500
+    assert first_evidence["applied_frames"] == 150
+    assert first_evidence["generated_frames"] == 350
+    assert first_evidence["excess_frames"] == 0
+    assert second_evidence["frames"] == 0
+    assert second_evidence["status"] == "ineligible"
+    assert second_evidence["reason"] == "pause_boundary"
+    assert second_evidence["target_frames"] == 200
+    assert second_evidence["generated_frames"] == 200
+
+
+@pytest.mark.parametrize(
+    ("output_rate", "controls", "word_timings", "expected_reason"),
+    [
+        (2_000, (), (), "output_sample_rate_mismatch"),
+        (1_000, (SpeechControl(0, 5, "emphasis", {}),), (), "clip_operations_present"),
+        (1_000, (), ({"start_sample": 10},), "producer_word_timings_untrusted"),
+    ],
+)
+def test_pause_credit_evidence_fails_closed_for_unsupported_speech(
+    output_rate: int,
+    controls: tuple[SpeechControl, ...],
+    word_timings: tuple[dict[str, int], ...],
+    expected_reason: str,
+) -> None:
+    from audiocompose.integrations.renderplan_metadata import (
+        AUDIOCOMPOSE_PAUSE_TAIL_CREDIT_EVIDENCE,
+    )
+
+    speech = _speech(controls=controls)
+    pause = PauseItem(duration_ms=500, reason="sentence").with_identity()
+    plan = _plan(speech, pause)
+    audio = np.concatenate((np.full(300, 0.5, dtype=np.float32), np.zeros(400, dtype=np.float32)))
+    occurrence = (speech.number, speech.segment_id or speech.computed_id())
+
+    job = materialize_renderplan_job(
+        plan,
+        rendered_speech={occurrence: RenderedAudioBuffer(audio, 1_000, word_timings=word_timings)},
+        output_policy=OutputPolicy(sample_rate=output_rate),
+        terminal_padding_policy="retain_exact_zero_suffix",
+    )
+
+    evidence = job.items[1].metadata[AUDIOCOMPOSE_PAUSE_TAIL_CREDIT_EVIDENCE]
+    assert evidence["status"] == "ineligible"
+    assert evidence["reason"] == expected_reason
+    assert evidence["frames"] == 0
+
+
+def test_pause_credit_evidence_distinguishes_repeated_segment_occurrences() -> None:
+    from dataclasses import replace
+
+    from audiocompose.integrations.renderplan_metadata import (
+        AUDIOCOMPOSE_PAUSE_TAIL_CREDIT_EVIDENCE,
+    )
+
+    first = _speech(1)
+    second = replace(_speech(2), segment_id=first.segment_id)
+    first_pause = PauseItem(duration_ms=100, reason="first").with_identity()
+    second_pause = PauseItem(duration_ms=100, reason="second").with_identity()
+    plan = _plan(first, first_pause, second, second_pause)
+    audio = np.concatenate((np.full(300, 0.5, dtype=np.float32), np.zeros(400, dtype=np.float32)))
+    rendered = {
+        (item.number, first.segment_id): RenderedAudioBuffer(audio, 1_000)
+        for item in (first, second)
+    }
+
+    job = materialize_renderplan_job(
+        plan,
+        rendered_speech=rendered,
+        output_policy=OutputPolicy(sample_rate=1_000),
+        terminal_padding_policy="retain_exact_zero_suffix",
+    )
+
+    first_evidence = job.items[1].metadata[AUDIOCOMPOSE_PAUSE_TAIL_CREDIT_EVIDENCE]
+    second_evidence = job.items[3].metadata[AUDIOCOMPOSE_PAUSE_TAIL_CREDIT_EVIDENCE]
+    assert first_evidence["speech_occurrence"]["segment_number"] == 1
+    assert second_evidence["speech_occurrence"]["segment_number"] == 2
+    assert (
+        first_evidence["speech_occurrence"]["segment_id"]
+        == second_evidence["speech_occurrence"]["segment_id"]
+    )
+
+
+def test_retain_exact_zero_suffix_rejects_timing_end_inside_removed_region() -> None:
+    speech = _speech()
+    plan = _plan(speech)
+    audio = np.concatenate((np.full(200, 0.5, dtype=np.float32), np.zeros(400, dtype=np.float32)))
+    occurrence = (speech.number, speech.segment_id or speech.computed_id())
+    rendered = RenderedAudioBuffer(
+        audio,
+        1_000,
+        word_timings=({"start_sample": 100, "end_sample": 400},),
+    )
+
+    with pytest.raises(HandoffValidationError, match="conditioned endpoint 350"):
+        materialize_renderplan_job(
+            plan,
+            rendered_speech={occurrence: rendered},
+            terminal_padding_policy="retain_exact_zero_suffix",
+        )
+
+
+@pytest.mark.parametrize(
+    (
+        "suffix_frames",
+        "target_ms",
+        "expected_conditioned",
+        "expected_credit",
+        "expected_generated",
+        "expected_excess",
+    ),
+    [
+        (100, 500, 400, 100, 400, 0),
+        (150, 50, 450, 50, 0, 100),
+        (400, 500, 450, 150, 350, 0),
+        (150, 0, 450, 0, 0, 150),
+    ],
+)
+def test_pause_credit_conserves_integer_frames_and_reports_excess(
+    suffix_frames: int,
+    target_ms: int,
+    expected_conditioned: int,
+    expected_credit: int,
+    expected_generated: int,
+    expected_excess: int,
+) -> None:
+    from audiocompose import Composer, estimate_composition
+
+    sample_rate = 1_000
+    speech = _speech()
+    pause = PauseItem(duration_ms=target_ms, reason="sentence").with_identity()
+    plan = _plan(speech, pause)
+    audio = np.concatenate(
+        (np.full(300, 0.5, dtype=np.float32), np.zeros(suffix_frames, dtype=np.float32))
+    )
+    occurrence = (speech.number, speech.segment_id or speech.computed_id())
+
+    job = materialize_renderplan_job(
+        plan,
+        rendered_speech={occurrence: RenderedAudioBuffer(audio, sample_rate)},
+        output_policy=OutputPolicy(sample_rate=sample_rate),
+        terminal_padding_policy="retain_exact_zero_suffix",
+    )
+
+    speech_clip, silence = job.items
+    assert isinstance(speech_clip, AudioClip)
+    assert isinstance(silence, Silence)
+    conditioned, _ = speech_clip.source.load()
+    assert len(conditioned) == expected_conditioned
+    assert silence.seconds == expected_generated / sample_rate
+    assert silence.metadata["audiocompose.pause.target_frames"] == target_ms
+    assert silence.metadata["audiocompose.pause.credited_frames"] == expected_credit
+    assert silence.metadata["audiocompose.pause.generated_frames"] == expected_generated
+    assert silence.metadata["audiocompose.pause.excess_frames"] == expected_excess
+    assert estimate_composition(job).total_output_frames == len(Composer().compose(job).audio)
+    assert len(Composer().compose(job).audio) == expected_conditioned + expected_generated
+
+
+def test_pause_credit_uses_renderer_rounding_at_output_rate() -> None:
+    sample_rate = 22_050
+    speech = _speech()
+    pause = PauseItem(duration_ms=1, reason="sentence").with_identity()
+    plan = _plan(speech, pause)
+    audio = np.concatenate((np.full(100, 0.5, dtype=np.float32), np.zeros(10, dtype=np.float32)))
+    occurrence = (speech.number, speech.segment_id or speech.computed_id())
+
+    job = materialize_renderplan_job(
+        plan,
+        rendered_speech={occurrence: RenderedAudioBuffer(audio, sample_rate)},
+        output_policy=OutputPolicy(sample_rate=sample_rate),
+        terminal_padding_policy="retain_exact_zero_suffix",
+    )
+
+    silence = job.items[1]
+    assert isinstance(silence, Silence)
+    assert silence.metadata["audiocompose.pause.target_frames"] == round(0.001 * sample_rate)
+    assert silence.metadata["audiocompose.pause.credited_frames"] == 10
+    assert silence.metadata["audiocompose.pause.generated_frames"] == (
+        round(0.001 * sample_rate) - 10
+    )
+
+
+def test_all_zero_speech_never_credits_an_adjacent_pause() -> None:
+    sample_rate = 1_000
+    speech = _speech()
+    pause = PauseItem(duration_ms=100, reason="sentence").with_identity()
+    plan = _plan(speech, pause)
+    audio = np.zeros(400, dtype=np.float32)
+    occurrence = (speech.number, speech.segment_id or speech.computed_id())
+
+    job = materialize_renderplan_job(
+        plan,
+        rendered_speech={occurrence: RenderedAudioBuffer(audio, sample_rate)},
+        output_policy=OutputPolicy(sample_rate=sample_rate),
+        terminal_padding_policy="retain_exact_zero_suffix",
+    )
+
+    silence = job.items[1]
+    assert isinstance(silence, Silence)
+    assert silence.metadata["audiocompose.pause.credited_frames"] == 0
+    assert silence.metadata["audiocompose.pause.generated_frames"] == 100
+    assert silence.seconds == 0.1
+
+
+def test_pause_credit_matches_composed_timeline_and_wav_frame_totals(tmp_path) -> None:
+    from audiocompose import Composer, estimate_composition
+    from audiocompose.wav import wav_info
+
+    sample_rate = 16_000
+    speech = _speech()
+    pause = PauseItem(duration_ms=500, reason="sentence").with_identity()
+    plan = _plan(speech, pause)
+    audio = np.concatenate(
+        (np.full(8_000, 0.5, dtype=np.float32), np.zeros(3_200, dtype=np.float32))
+    )
+    occurrence = (speech.number, speech.segment_id or speech.computed_id())
+    job = materialize_renderplan_job(
+        plan,
+        rendered_speech={occurrence: RenderedAudioBuffer(audio, sample_rate)},
+        output_policy=OutputPolicy(sample_rate=sample_rate),
+        terminal_padding_policy="retain_exact_zero_suffix",
+    )
+
+    composer = Composer()
+    result = composer.compose(job)
+    output = tmp_path / "pause-credit.wav"
+    composer.to_wav(job, output)
+
+    assert estimate_composition(job).total_output_frames == 16_000
+    assert len(result.audio) == 16_000
+    assert result.items[0].start_sample == 0
+    assert result.items[0].end_sample == 10_400
+    assert result.items[1].start_sample == 10_400
+    assert result.items[1].end_sample == 16_000
+    assert wav_info(output).frames == 16_000
+
+
+def test_randomized_pause_frame_accounting_and_zero_frame_edges() -> None:
+    import random
+
+    from audiocompose.integrations.renderplan import (
+        _pause_frame_accounting,
+        _PauseCreditEvidence,
+    )
+
+    rng = random.Random(20260401)
+    sample_rates = (8_000, 16_000, 22_050, 44_100)
+    for _ in range(200):
+        output_rate = rng.choice(sample_rates)
+        target_seconds = rng.randrange(0, 2_501) / 1_000
+        evidence_rate = rng.choice((output_rate, rng.choice(sample_rates)))
+        evidence_frames = rng.randrange(0, output_rate // 2 + 1)
+        status = rng.choice(("eligible", "ineligible"))
+        evidence = _PauseCreditEvidence(
+            occurrence_id=(1, "segment"),
+            sample_rate=evidence_rate,
+            frames=evidence_frames,
+            status=status,
+            reason="test",
+        )
+
+        target_frames = round(target_seconds * output_rate)
+        expected_credit = (
+            min(target_frames, evidence_frames)
+            if status == "eligible" and evidence_rate == output_rate
+            else 0
+        )
+        expected_excess = (
+            max(0, evidence_frames - target_frames)
+            if status == "eligible" and evidence_rate == output_rate
+            else 0
+        )
+        accounting = _pause_frame_accounting(target_seconds, output_rate, evidence)
+        assert accounting == (
+            target_frames,
+            expected_credit,
+            target_frames - expected_credit,
+            expected_excess,
+        )
+        assert accounting[1] + accounting[2] == accounting[0]
+
+    one_frame = _PauseCreditEvidence((1, "segment"), 8_000, 1, "eligible", "test")
+    assert _pause_frame_accounting(1 / 8_000, 8_000, one_frame) == (1, 1, 0, 0)
+    assert _pause_frame_accounting(0, 8_000, one_frame) == (0, 0, 0, 1)

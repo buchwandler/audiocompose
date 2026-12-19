@@ -37,10 +37,12 @@ from .document_contract import (
     read_document_workspace,
 )
 from .errors import BookComposeError, HandoffValidationError
+from .integrations.renderplan import PAUSE_TAIL_CREDIT_POLICY_ID
 from .integrations.voicerender import (
     _validate_render_diagnostics,
     _validate_voicerender_producer,
 )
+from .speech_boundaries import TerminalPaddingPolicy
 
 PlanStatus = Literal["valid", "invalid"]
 RenderStatus = Literal["not_rendered", "partial", "complete", "failed", "incompatible", "unknown"]
@@ -154,6 +156,7 @@ class BundleVariantsResult:
     voicerender_root: Path
     output_root: Path
     variants: tuple[BundleVariant, ...]
+    terminal_padding_policy: TerminalPaddingPolicy | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -164,6 +167,7 @@ class BundleVariantsResult:
             "renderplan_root": str(self.renderplan_root),
             "voicerender_root": str(self.voicerender_root),
             "output_root": str(self.output_root),
+            "terminal_padding_policy": self.terminal_padding_policy,
             "count": len(self.variants),
             "variants": [variant.to_dict() for variant in self.variants],
         }
@@ -180,6 +184,7 @@ class BundleCompositionInspection:
     state: BundleCompositionState
     selected: tuple[str, ...]
     complete: tuple[str, ...] = ()
+    terminal_padding_policy: TerminalPaddingPolicy | None = None
     missing: tuple[str, ...] = ()
     stale: tuple[str, ...] = ()
     reason: str | None = None
@@ -209,6 +214,7 @@ class BundleCompositionInspection:
             "automatic_convergence_safe": self.automatic_convergence_safe,
             "required_audio_artifact_policy": self.required_audio_artifact_policy,
             "required_voicerender": self.required_voicerender,
+            "terminal_padding_policy": self.terminal_padding_policy,
         }
 
 
@@ -932,7 +938,12 @@ def _recovery_for(
 
 
 def _inspect_book_compose(
-    variant: str, plan: _ValidatedPlan, render: _RenderInspection, output_root: Path
+    variant: str,
+    plan: _ValidatedPlan,
+    render: _RenderInspection,
+    output_root: Path,
+    *,
+    terminal_padding_policy: TerminalPaddingPolicy | None = None,
 ) -> _ComposeInspection:
     report_path = output_root / variant / "compose-report.toml"
     try:
@@ -1028,6 +1039,17 @@ def _inspect_book_compose(
                 missing_units.append(unit.id)
                 continue
             _output_file(output_root, variant_dir, unit.id, item.get("output"))
+            if item.get("pause_credit_policy_id") != PAUSE_TAIL_CREDIT_POLICY_ID:
+                stale_reasons.append(f"{unit.id} AudioCompose pause-credit policy differs")
+                stale_units.append(unit.id)
+                continue
+            if (
+                terminal_padding_policy is not None
+                and item.get("terminal_padding_policy") != terminal_padding_policy
+            ):
+                stale_reasons.append(f"{unit.id} AudioCompose terminal-padding policy differs")
+                stale_units.append(unit.id)
+                continue
             current = render.identities.get(unit.id)
             if current is None:
                 if unit.id not in render.inspected_unit_ids:
@@ -1078,7 +1100,12 @@ def _inspect_book_compose(
 
 
 def _inspect_document_compose(
-    variant: str, plan: _ValidatedPlan, render: _RenderInspection, output_root: Path
+    variant: str,
+    plan: _ValidatedPlan,
+    render: _RenderInspection,
+    output_root: Path,
+    *,
+    terminal_padding_policy: TerminalPaddingPolicy | None = None,
 ) -> _ComposeInspection:
     report_path = output_root / variant / COMPOSE_REPORT_FILENAME
     unit = plan.units[0]
@@ -1104,6 +1131,25 @@ def _inspect_document_compose(
         ):
             raise _VariantInspectionError(
                 "AudioCompose document report identity or format is invalid"
+            )
+        if report.get("pause_credit_policy_id") != PAUSE_TAIL_CREDIT_POLICY_ID:
+            return _ComposeInspection(
+                "stale",
+                0,
+                report_path,
+                "AudioCompose pause-credit policy differs",
+                stale_units=(unit.id,),
+            )
+        if (
+            terminal_padding_policy is not None
+            and report.get("terminal_padding_policy") != terminal_padding_policy
+        ):
+            return _ComposeInspection(
+                "stale",
+                0,
+                report_path,
+                "AudioCompose terminal-padding policy differs",
+                stale_units=(unit.id,),
             )
         status = report.get("status")
         if status not in {"written", "reused"}:
@@ -1197,6 +1243,7 @@ def _inspect_candidate(
     output_root: Path,
     *,
     chapter_selector: str | None = None,
+    terminal_padding_policy: TerminalPaddingPolicy | None = None,
 ) -> BundleVariant:
     unit_kind: UnitKind = "chapters" if identity.kind == "book" else "documents"
     try:
@@ -1219,9 +1266,21 @@ def _inspect_candidate(
         return _invalid_variant(candidate.name, unit_kind, str(exc))
     render = _inspect_render(candidate.name, plan, voicerender_root)
     if identity.kind == "book":
-        composition = _inspect_book_compose(candidate.name, plan, render, output_root)
+        composition = _inspect_book_compose(
+            candidate.name,
+            plan,
+            render,
+            output_root,
+            terminal_padding_policy=terminal_padding_policy,
+        )
     else:
-        composition = _inspect_document_compose(candidate.name, plan, render, output_root)
+        composition = _inspect_document_compose(
+            candidate.name,
+            plan,
+            render,
+            output_root,
+            terminal_padding_policy=terminal_padding_policy,
+        )
     state = _derive_state("valid", render.status, composition.status)
     recovery = _recovery_for(render, composition)
     return BundleVariant(
@@ -1258,6 +1317,7 @@ def _inspect_bundle_variants(
     renderplan_root: str | Path | None = None,
     voicerender_root: str | Path | None = None,
     output_root: str | Path | None = None,
+    terminal_padding_policy: TerminalPaddingPolicy | None = None,
 ) -> BundleVariantsResult:
     identity = load_bundle_identity(bundle)
     plan_root = _stage_root(identity.root, renderplan_root, "renderplan", "RenderPlan root")
@@ -1280,6 +1340,7 @@ def _inspect_bundle_variants(
             voice_root,
             audio_root,
             chapter_selector=scoped_selector,
+            terminal_padding_policy=terminal_padding_policy,
         )
         for candidate in candidates
     )
@@ -1290,12 +1351,14 @@ def _inspect_bundle_variants(
         voicerender_root=voice_root,
         output_root=audio_root,
         variants=variants,
+        terminal_padding_policy=terminal_padding_policy,
     )
 
 
 def list_bundle_variants(
     bundle: str | Path,
     *,
+    terminal_padding_policy: TerminalPaddingPolicy | None = None,
     renderplan_root: str | Path | None = None,
     voicerender_root: str | Path | None = None,
     output_root: str | Path | None = None,
@@ -1304,6 +1367,7 @@ def list_bundle_variants(
     return _inspect_bundle_variants(
         bundle,
         renderplan_root=renderplan_root,
+        terminal_padding_policy=terminal_padding_policy,
         voicerender_root=voicerender_root,
         output_root=output_root,
     )
@@ -1315,6 +1379,7 @@ def inspect_bundle_composition(
     variant: str,
     chapters: str = "all",
     renderplan_root: str | Path | None = None,
+    terminal_padding_policy: TerminalPaddingPolicy | None = None,
     voicerender_root: str | Path | None = None,
     output_root: str | Path | None = None,
 ) -> BundleCompositionInspection:
@@ -1361,9 +1426,21 @@ def inspect_bundle_composition(
         )
         render = _inspect_render(variant, plan, voice_root)
         composition = (
-            _inspect_book_compose(variant, plan, render, compose_root)
+            _inspect_book_compose(
+                variant,
+                plan,
+                render,
+                compose_root,
+                terminal_padding_policy=terminal_padding_policy,
+            )
             if identity.kind == "book"
-            else _inspect_document_compose(variant, plan, render, compose_root)
+            else _inspect_document_compose(
+                variant,
+                plan,
+                render,
+                compose_root,
+                terminal_padding_policy=terminal_padding_policy,
+            )
         )
     except Exception as exc:
         return BundleCompositionInspection(
@@ -1400,6 +1477,7 @@ def inspect_bundle_composition(
         automatic_convergence_safe=recovery.automatic_convergence_safe,
         required_audio_artifact_policy=recovery.required_audio_artifact_policy,
         required_voicerender=recovery.required_voicerender,
+        terminal_padding_policy=terminal_padding_policy,
     )
 
 

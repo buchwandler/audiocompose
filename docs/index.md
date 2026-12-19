@@ -17,7 +17,7 @@ result = audiocompose.compose_renderplan(
 )
 ```
 
-The manifest defaults to `render-manifest.toml` inside `render_dir`; when `media_root` is omitted, relative external media resolves beneath the plan file's parent. `OutputPolicy` carries the existing sample-rate, clipping, and loudness/peak controls, with mono-only output. Emphasis defaults to `segment_fallback`; `strict` rejects partial-span emphasis. Set `save_audiojob` only when the intermediate job should be persisted. See the [direct RenderPlan composition guide](https://github.com/buchwandler/audiocompose#direct-renderplan-composition) for the CLI workflow and full behavior.
+The manifest defaults to `render-manifest.toml` inside `render_dir`; when `media_root` is omitted, relative external media resolves beneath the plan file's parent. `OutputPolicy` carries the existing sample-rate, clipping, and loudness/peak controls, with mono-only output. Emphasis defaults to `segment_fallback`; `strict` rejects partial-span emphasis. Set `save_audiojob` only when the intermediate job should be persisted. The default terminal-padding policy retains at most 150 ms of a provenance-verified exact-zero suffix; use `terminal_padding_policy="preserve"` for rollback. Pause credit is limited to eligible adjacent same-rate speech and is reported in frame-level metadata. See the [direct RenderPlan composition guide](https://github.com/buchwandler/audiocompose#direct-renderplan-composition) for the CLI workflow and full behavior.
 
 ## Bundle composition and variant discovery
 
@@ -45,6 +45,7 @@ audiocompose bundle compose project.ssmd-bundle --variant narration--<fingerprin
 ```
 
 Production composition requires complete VoiceRender handoffs. Default RenderPlan, VoiceRender, and AudioCompose roots are resolved beneath the bundle root. The package-root `audiocompose.list_bundle_variants(bundle)` API returns typed `BundleVariantsResult` and `BundleVariant` values.
+Direct RenderPlan and bundle composition default to `retain_exact_zero_suffix`. Exact-zero provenance that is missing or inconsistent is left untouched, and valid but ineligible pause-credit evidence generates the full rounded target; invalid timing endpoints fail the handoff. Use `--terminal-padding-policy preserve` to roll back. VoiceRender WAVs are not modified; this policy adds no runtime dependency. Automated evidence is currently synthetic only, with representative real-voice listening still pending.
 
 The package-root `audiocompose.compose_bundle_batch(bundle)` API applies the same readiness and selection rules as the CLI and returns typed per-variant outcomes:
 
@@ -63,6 +64,7 @@ raise SystemExit(result.exit_code)
 :maxdepth: 2
 :caption: Documentation
 
+verified-padding-release-gates
 architecture
 migration-v0.2
 changelog
