@@ -1121,7 +1121,7 @@ def test_producer_stack_is_an_optional_extra_not_a_base_dependency():
     assert (project_path.parent / "audiocompose/integrations/voicerender.py").is_file()
 
 
-def test_persisted_speech_conditions_verified_samples_without_reloading_wav(
+def test_persisted_and_memory_speech_preserve_unverified_tail_samples(
     tmp_path: Path, monkeypatch
 ) -> None:
     from audiocompose.integrations import renderplan as adapter
@@ -1177,27 +1177,31 @@ def test_persisted_speech_conditions_verified_samples_without_reloading_wav(
     assert isinstance(persisted_clip.source, AudioBufferSource)
     persisted_audio, actual_rate = persisted_clip.source.load()
     assert actual_rate == sample_rate
-    assert len(persisted_audio) == 650
-    np.testing.assert_array_equal(persisted_audio, audio[:650])
+    assert len(persisted_audio) == 900
+    np.testing.assert_array_equal(persisted_audio, audio)
     assert persisted_clip.metadata["render_manifest.frames"] == 900
     assert persisted_clip.metadata[AUDIOCOMPOSE_SPEECH_BOUNDARY_POLICY] == (
-        "audiocompose.trailing-silence.v4"
+        "audiocompose.trailing-silence.v5"
     )
     assert persisted_clip.metadata[AUDIOCOMPOSE_SPEECH_BOUNDARY_INPUT_FRAMES] == 900
-    assert persisted_clip.metadata[AUDIOCOMPOSE_SPEECH_BOUNDARY_OUTPUT_FRAMES] == 650
-    assert persisted_clip.metadata[AUDIOCOMPOSE_SPEECH_BOUNDARY_REMOVED_FRAMES] == 250
-    assert persisted_clip.metadata[AUDIOCOMPOSE_SPEECH_BOUNDARY_REMOVED_SECONDS] == 0.25
-    assert persisted_clip.metadata[AUDIOCOMPOSE_SPEECH_BOUNDARY_TRIM_END_SAMPLE] == 650
+    assert persisted_clip.metadata[AUDIOCOMPOSE_SPEECH_BOUNDARY_OUTPUT_FRAMES] == 900
+    assert persisted_clip.metadata[AUDIOCOMPOSE_SPEECH_BOUNDARY_REMOVED_FRAMES] == 0
+    assert persisted_clip.metadata[AUDIOCOMPOSE_SPEECH_BOUNDARY_REMOVED_SECONDS] == 0
+    assert persisted_clip.metadata[AUDIOCOMPOSE_SPEECH_BOUNDARY_TRIM_END_SAMPLE] == 900
 
-    assert persisted_clip.metadata["audiocompose.speech_boundary.removed_tail_checked"] is True
-    assert persisted_clip.metadata["audiocompose.speech_boundary.removed_tail_verified"] is True
+    assert persisted_clip.metadata["audiocompose.speech_boundary.removed_tail_checked"] is False
+    assert persisted_clip.metadata["audiocompose.speech_boundary.removed_tail_verified"] is False
+    assert (
+        persisted_clip.metadata["audiocompose.speech_boundary.removed_tail_evidence_status"]
+        == "not_checked"
+    )
 
-    assert persisted_clip.metadata[AUDIOCOMPOSE_SPEECH_BOUNDARY_TRIM_CONFIRMED] is True
-    assert persisted_clip.metadata[AUDIOCOMPOSE_SPEECH_BOUNDARY_TRIM_SILENCE_START_SAMPLE] == 500
-    assert persisted_clip.metadata[AUDIOCOMPOSE_SPEECH_BOUNDARY_TAIL_ESTIMATE_CONFIRMED] is True
-    assert persisted_clip.metadata[AUDIOCOMPOSE_SPEECH_BOUNDARY_TAIL_ESTIMATE_START_SAMPLE] == 500
-    assert persisted_clip.metadata[AUDIOCOMPOSE_SPEECH_BOUNDARY_ESTIMATED_TAIL_FRAMES] == 150
-    assert persisted_clip.metadata[AUDIOCOMPOSE_SPEECH_BOUNDARY_ESTIMATED_TAIL_SECONDS] == 0.15
+    assert persisted_clip.metadata[AUDIOCOMPOSE_SPEECH_BOUNDARY_TRIM_CONFIRMED] is False
+    assert persisted_clip.metadata[AUDIOCOMPOSE_SPEECH_BOUNDARY_TRIM_SILENCE_START_SAMPLE] is None
+    assert persisted_clip.metadata[AUDIOCOMPOSE_SPEECH_BOUNDARY_TAIL_ESTIMATE_CONFIRMED] is False
+    assert persisted_clip.metadata[AUDIOCOMPOSE_SPEECH_BOUNDARY_TAIL_ESTIMATE_START_SAMPLE] is None
+    assert persisted_clip.metadata[AUDIOCOMPOSE_SPEECH_BOUNDARY_ESTIMATED_TAIL_FRAMES] == 0
+    assert persisted_clip.metadata[AUDIOCOMPOSE_SPEECH_BOUNDARY_ESTIMATED_TAIL_SECONDS] == 0
     occurrence = (speech.number, speech.segment_id or speech.computed_id())
     rendered = RenderedAudioBuffer(audio, sample_rate)
     in_memory = materialize_renderplan_job(plan, rendered_speech={occurrence: rendered})
@@ -1206,6 +1210,10 @@ def test_persisted_speech_conditions_verified_samples_without_reloading_wav(
     in_memory_audio, memory_rate = in_memory_clip.source.load()
     assert memory_rate == actual_rate
     np.testing.assert_array_equal(in_memory_audio, persisted_audio)
+    assert (
+        in_memory_clip.metadata["audiocompose.speech_boundary.removed_tail_evidence_status"]
+        == "not_checked"
+    )
 
     assert (
         in_memory_clip.metadata[AUDIOCOMPOSE_SPEECH_BOUNDARY_ESTIMATED_TAIL_SECONDS]
@@ -1244,7 +1252,7 @@ def test_word_timings_overlapping_removed_tail_are_preserved_verbatim(tmp_path: 
         {"word": "Hello", "start_seconds": 0.651, "end_seconds": 0.7},
     ],
 )
-def test_word_timing_start_beyond_conditioned_endpoint_is_rejected(
+def test_word_timing_start_after_old_trim_candidate_is_preserved(
     timing: dict[str, object],
 ) -> None:
     from audiocompose.sources import RenderedAudioBuffer
@@ -1261,8 +1269,56 @@ def test_word_timing_start_beyond_conditioned_endpoint_is_rejected(
     occurrence = (speech.number, speech.segment_id or speech.computed_id())
     rendered = RenderedAudioBuffer(audio, 1_000, word_timings=(timing,))
 
-    with pytest.raises(HandoffValidationError, match="exceeds conditioned endpoint"):
-        materialize_renderplan_job(plan, rendered_speech={occurrence: rendered})
+    job = materialize_renderplan_job(plan, rendered_speech={occurrence: rendered})
+
+    clip = job.items[0]
+    assert isinstance(clip, AudioClip)
+    preserved, _ = clip.source.load()
+    np.testing.assert_array_equal(preserved, audio)
+    assert clip.metadata["renderplan.word_timings"] == [timing]
+
+
+@pytest.mark.parametrize(
+    "timing",
+    [
+        {"word": "Hello", "start_sample": 300, "end_sample": 650},
+        {"word": "Hello", "start_sample": 300},
+        {"word": "Hello", "end_sample": 650},
+        {"word": "Hello", "start_sample": 300, "end_sample": True},
+        {"word": "Hello", "start_sample": 350, "end_sample": 250},
+    ],
+    ids=["complete", "missing-end", "missing-start", "malformed-end", "contradictory"],
+)
+def test_word_timing_end_never_authorizes_tail_trimming_or_pause_credit(
+    timing: dict[str, object],
+) -> None:
+    from audiocompose.sources import RenderedAudioBuffer
+
+    sample_rate = 1_000
+    speech = _speech()
+    pause = PauseItem(duration_ms=500, reason="sentence").with_identity()
+    plan = _plan(speech, pause)
+    audio = np.concatenate(
+        (np.full(300, 0.5, dtype=np.float32), np.full(400, 0.0001, dtype=np.float32))
+    )
+    occurrence = (speech.number, speech.segment_id or speech.computed_id())
+    rendered = RenderedAudioBuffer(audio, sample_rate, word_timings=(timing,))
+
+    job = materialize_renderplan_job(
+        plan,
+        rendered_speech={occurrence: rendered},
+        output_policy=OutputPolicy(sample_rate=sample_rate),
+    )
+
+    clip, silence = job.items
+    assert isinstance(clip, AudioClip)
+    preserved, _ = clip.source.load()
+    np.testing.assert_array_equal(preserved, audio)
+    assert clip.metadata["renderplan.word_timings"] == [timing]
+    assert clip.metadata["audiocompose.speech_boundary.estimated_tail_frames"] == 0
+    assert isinstance(silence, Silence)
+    assert silence.seconds == 0.5
+    assert silence.metadata["audiocompose.pause.applied_tail_credit_seconds"] == 0
 
 
 def test_policy_and_materializer_versions_change_audiojob_identity(
@@ -1283,10 +1339,10 @@ def test_policy_and_materializer_versions_change_audiojob_identity(
     original = materialize_renderplan_job(plan, manifest, render_dir=tmp_path)
     assert original.source[AUDIOCOMPOSE_MATERIALIZER] == "renderplan.v3"
     assert original.source[AUDIOCOMPOSE_SPEECH_BOUNDARY_POLICY] == (
-        "audiocompose.trailing-silence.v4"
+        "audiocompose.trailing-silence.v5"
     )
     assert original.source[AUDIOCOMPOSE_PAUSE_TAIL_CREDIT_POLICY_SOURCE] == (
-        "audiocompose.pause-tail-credit.v1"
+        "audiocompose.pause-tail-credit.v2"
     )
 
     monkeypatch.setattr(adapter, "SPEECH_BOUNDARY_POLICY_ID", "audiocompose.trailing-silence.test")
@@ -1350,12 +1406,12 @@ def test_explicit_pause_uses_conditioned_speech_boundary_and_estimate_matches(
     composition = Composer().compose(job)
     estimate = estimate_composition(job)
 
-    assert estimate.item_output_frames == (350, 350, 100)
-    assert estimate.total_output_frames == len(composition.audio) == 800
+    assert estimate.item_output_frames == (600, 500, 100)
+    assert estimate.total_output_frames == len(composition.audio) == 1_200
     assert [(item.start_sample, item.end_sample) for item in composition.items] == [
-        (0, 350),
-        (350, 700),
-        (700, 800),
+        (0, 600),
+        (600, 1_100),
+        (1_100, 1_200),
     ]
 
 
@@ -1370,16 +1426,16 @@ def test_explicit_pause_uses_conditioned_speech_boundary_and_estimate_matches(
         "expected_conditioned_frames",
     ),
     [
-        (100, 500, "sentence", 0.1, 0.1, 0.4, 400),
-        (100, 500, "timed", 0.1, 0.1, 0.4, 400),
-        (150, 500, "sentence", 0.15, 0.15, 0.35, 450),
-        (400, 500, "sentence", 0.15, 0.15, 0.35, 450),
+        (100, 500, "sentence", 0.0, 0.0, 0.5, 400),
+        (100, 500, "timed", 0.0, 0.0, 0.5, 400),
+        (150, 500, "sentence", 0.0, 0.0, 0.5, 450),
+        (400, 500, "sentence", 0.0, 0.0, 0.5, 700),
         (0, 500, "sentence", 0.0, 0.0, 0.5, 300),
-        (150, 100, "sentence", 0.15, 0.1, 0.0, 450),
-        (150, 0, "sentence", 0.15, 0.0, 0.0, 450),
+        (150, 100, "sentence", 0.0, 0.0, 0.1, 450),
+        (150, 0, "sentence", 0.0, 0.0, 0.0, 450),
     ],
 )
-def test_speech_tail_credit_targets_pause_gap(
+def test_unverified_tail_generates_full_requested_pause(
     tail_frames: int,
     target_ms: int,
     reason: str,
@@ -1431,14 +1487,14 @@ def test_speech_tail_credit_targets_pause_gap(
     )
     assert silence.metadata[AUDIOCOMPOSE_PAUSE_GENERATED_SECONDS] == expected_generated_seconds
     assert silence.metadata[AUDIOCOMPOSE_PAUSE_TAIL_CREDIT_POLICY] == (
-        "audiocompose.pause-tail-credit.v1"
+        "audiocompose.pause-tail-credit.v2"
     )
     assert job.source[AUDIOCOMPOSE_PAUSE_TAIL_CREDIT_POLICY_SOURCE] == (
-        "audiocompose.pause-tail-credit.v1"
+        "audiocompose.pause-tail-credit.v2"
     )
 
 
-def test_pause_tail_credit_is_immediate_and_consumed_once() -> None:
+def test_unverified_tail_receives_no_credit_across_successive_pauses() -> None:
     from audiocompose.sources import RenderedAudioBuffer
 
     sample_rate = 1_000
@@ -1461,9 +1517,9 @@ def test_pause_tail_credit_is_immediate_and_consumed_once() -> None:
     leading_silence, _, credited_silence, following_silence = job.items
     assert isinstance(leading_silence, Silence) and leading_silence.seconds == 0.2
     assert leading_silence.metadata["audiocompose.pause.applied_tail_credit_seconds"] == 0
-    assert isinstance(credited_silence, Silence) and credited_silence.seconds == pytest.approx(0.2)
-    assert credited_silence.metadata["audiocompose.pause.estimated_preceding_tail_seconds"] == 0.1
-    assert credited_silence.metadata["audiocompose.pause.applied_tail_credit_seconds"] == 0.1
+    assert isinstance(credited_silence, Silence) and credited_silence.seconds == pytest.approx(0.3)
+    assert credited_silence.metadata["audiocompose.pause.estimated_preceding_tail_seconds"] == 0
+    assert credited_silence.metadata["audiocompose.pause.applied_tail_credit_seconds"] == 0
     assert isinstance(following_silence, Silence) and following_silence.seconds == 0.2
     assert following_silence.metadata["audiocompose.pause.estimated_preceding_tail_seconds"] == 0
     assert following_silence.metadata["audiocompose.pause.applied_tail_credit_seconds"] == 0
@@ -1524,10 +1580,10 @@ def test_adjacent_speech_items_do_not_create_pause_or_trim_tail_again() -> None:
     assert len(job.items) == 2
     assert all(isinstance(item, AudioClip) for item in job.items)
     conditioned, _ = job.items[0].source.load()
-    assert len(conditioned) == 450
+    assert len(conditioned) == 700
 
 
-def test_persisted_and_in_memory_pause_tail_credit_match(tmp_path: Path) -> None:
+def test_persisted_and_in_memory_unverified_tail_generates_full_pause(tmp_path: Path) -> None:
     from audiocompose import Composer, estimate_composition
     from audiocompose.sources import RenderedAudioBuffer
     from audiocompose.wav import read_wav
@@ -1563,19 +1619,19 @@ def test_persisted_and_in_memory_pause_tail_credit_match(tmp_path: Path) -> None
     persisted_audio, _ = persisted_speech.source.load()
     memory_audio, _ = memory_speech.source.load()
     np.testing.assert_array_equal(persisted_audio, memory_audio)
-    assert persisted_speech.metadata["audiocompose.speech_boundary.estimated_tail_seconds"] == 0.1
-    assert memory_speech.metadata["audiocompose.speech_boundary.estimated_tail_seconds"] == 0.1
+    assert persisted_speech.metadata["audiocompose.speech_boundary.estimated_tail_seconds"] == 0
+    assert memory_speech.metadata["audiocompose.speech_boundary.estimated_tail_seconds"] == 0
     assert isinstance(persisted_pause, Silence)
     assert isinstance(memory_pause, Silence)
-    assert persisted_pause.seconds == memory_pause.seconds == 0.4
+    assert persisted_pause.seconds == memory_pause.seconds == 0.5
     assert persisted_pause.metadata == memory_pause.metadata
 
     persisted_composition = Composer().compose(persisted)
     memory_composition = Composer().compose(in_memory)
     np.testing.assert_array_equal(persisted_composition.audio, memory_composition.audio)
-    assert persisted_composition.audio.size == memory_composition.audio.size == 800
-    assert estimate_composition(persisted).total_output_frames == 800
-    assert estimate_composition(in_memory).total_output_frames == 800
+    assert persisted_composition.audio.size == memory_composition.audio.size == 900
+    assert estimate_composition(persisted).total_output_frames == 900
+    assert estimate_composition(in_memory).total_output_frames == 900
 
 
 def test_external_audio_with_silence_is_not_speech_conditioned(tmp_path: Path) -> None:

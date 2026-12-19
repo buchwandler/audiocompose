@@ -8,13 +8,11 @@ import pytest
 
 from audiocompose.errors import AudioValidationError
 from audiocompose.speech_boundaries import (
-    SPEECH_BOUNDARY_POLICY_ID,
-    SpeechBoundaryConditioning,
     condition_speech_tail,
 )
 
 
-def test_trims_terminal_tail_to_the_150ms_speech_reserve() -> None:
+def test_clean_looking_terminal_padding_is_preserved_without_explicit_contract() -> None:
     sample_rate = 1_000
     audio = np.concatenate(
         (
@@ -26,34 +24,17 @@ def test_trims_terminal_tail_to_the_150ms_speech_reserve() -> None:
 
     conditioned, result = condition_speech_tail(audio, sample_rate=sample_rate)
 
-    assert len(conditioned) == 650
-    np.testing.assert_array_equal(conditioned, audio[:650])
-    assert result == SpeechBoundaryConditioning(
-        policy=SPEECH_BOUNDARY_POLICY_ID,
-        input_frames=900,
-        output_frames=650,
-        removed_frames=250,
-        removed_seconds=0.25,
-        trim_end_sample=650,
-        trim_confirmed=True,
-        trim_silence_start_sample=500,
-        tail_estimate_confirmed=True,
-        tail_estimate_start_sample=500,
-        estimated_tail_frames=150,
-        estimated_tail_seconds=0.15,
-        removed_tail_checked=True,
-        removed_tail_verified=True,
-        removed_tail_head_rms=0.0,
-        removed_tail_end_rms=0.0,
-        candidates_tried=1,
-        applied_keep_seconds=0.15,
-        applied_floor_margin_db=4.0,
-        search_exhausted=False,
-    )
-    assert conditioned.flags.c_contiguous
+    np.testing.assert_array_equal(conditioned, audio)
+    assert result.input_frames == len(audio)
+    assert result.output_frames == len(audio)
+    assert result.trim_end_sample == len(audio)
+    assert result.trim_confirmed is False
+    assert result.removed_frames == 0
+    assert result.tail_estimate_confirmed is False
+    assert result.estimated_tail_frames == 0
 
 
-def test_100ms_terminal_tail_is_credited_without_destructive_trimming() -> None:
+def test_low_level_flat_tail_is_preserved_without_pause_credit() -> None:
     audio = np.concatenate(
         (
             np.full(300, 0.5, dtype=np.float32),
@@ -65,14 +46,12 @@ def test_100ms_terminal_tail_is_credited_without_destructive_trimming() -> None:
 
     np.testing.assert_array_equal(conditioned, audio)
     assert result.trim_confirmed is False
-    assert result.trim_silence_start_sample is None
-    assert result.tail_estimate_confirmed is True
-    assert result.tail_estimate_start_sample == 300
-    assert result.estimated_tail_frames == 100
-    assert result.estimated_tail_seconds == 0.1
+    assert result.removed_frames == 0
+    assert result.tail_estimate_confirmed is False
+    assert result.estimated_tail_frames == 0
 
 
-def test_retained_tail_estimate_is_capped_at_150ms() -> None:
+def test_long_flat_tail_is_preserved_without_capped_pause_credit() -> None:
     audio = np.concatenate(
         (
             np.full(300, 0.5, dtype=np.float32),
@@ -82,11 +61,12 @@ def test_retained_tail_estimate_is_capped_at_150ms() -> None:
 
     conditioned, result = condition_speech_tail(audio, sample_rate=1_000)
 
-    assert len(conditioned) == 450
-    assert result.trim_confirmed is True
-    assert result.trim_silence_start_sample == 300
-    assert result.estimated_tail_frames == 150
-    assert result.estimated_tail_seconds == 0.15
+    np.testing.assert_array_equal(conditioned, audio)
+    assert result.trim_confirmed is False
+    assert result.trim_end_sample == len(audio)
+    assert result.removed_frames == 0
+    assert result.estimated_tail_frames == 0
+    assert result.estimated_tail_seconds == 0
 
 
 def test_no_confirmed_activity_preserves_silence_and_uncertain_audio() -> None:
@@ -106,22 +86,26 @@ def test_no_confirmed_activity_preserves_silence_and_uncertain_audio() -> None:
         assert conditioned.flags.c_contiguous
 
 
-def test_unconfirmed_terminal_estimate_fails_closed(monkeypatch) -> None:
+def test_detector_confirmation_alone_does_not_authorize_pause_credit(monkeypatch) -> None:
     analyze = audiosig.analyze_terminal_silence
 
-    def unconfirmed(*args, **kwargs):
-        return replace(analyze(*args, **kwargs), confirmed=False)
+    def falsely_confirmed(*args, **kwargs):
+        return replace(
+            analyze(*args, **kwargs),
+            confirmed=True,
+            silence_start_sample=300,
+        )
 
-    monkeypatch.setattr(audiosig, "analyze_terminal_silence", unconfirmed)
+    monkeypatch.setattr(audiosig, "analyze_terminal_silence", falsely_confirmed)
     audio = np.concatenate(
         (np.full(300, 0.5, dtype=np.float32), np.full(400, 0.0001, dtype=np.float32))
     )
 
     conditioned, result = condition_speech_tail(audio, sample_rate=1_000)
 
-    assert len(conditioned) == 450
-    assert result.tail_estimate_confirmed is False
-    assert result.tail_estimate_start_sample == 300
+    np.testing.assert_array_equal(conditioned, audio)
+    assert result.trim_confirmed is False
+    assert result.removed_frames == 0
     assert result.estimated_tail_frames == 0
     assert result.estimated_tail_seconds == 0
 
@@ -151,9 +135,10 @@ def test_short_resumed_speech_after_internal_pause_is_preserved() -> None:
 
     conditioned, result = condition_speech_tail(audio, sample_rate=sample_rate)
 
-    assert result.trim_end_sample == 560
-    np.testing.assert_array_equal(conditioned, audio[:560])
-    assert result.removed_frames == 150
+    np.testing.assert_array_equal(conditioned, audio)
+    assert result.trim_end_sample == len(audio)
+    assert result.removed_frames == 0
+    assert result.estimated_tail_frames == 0
 
 
 def test_noncontiguous_input_returns_contiguous_buffer() -> None:
@@ -186,7 +171,7 @@ def test_rejects_invalid_speech_audio(audio: np.ndarray) -> None:
         condition_speech_tail(audio, sample_rate=1_000)
 
 
-def test_soft_decaying_tail_resolves_to_first_passing_candidate() -> None:
+def test_decaying_speech_like_tail_is_preserved_without_silence_evidence() -> None:
     sample_rate = 1_000
     audio = np.concatenate(
         (
@@ -198,25 +183,16 @@ def test_soft_decaying_tail_resolves_to_first_passing_candidate() -> None:
 
     conditioned, result = condition_speech_tail(audio, sample_rate=sample_rate)
 
-    # Candidates 1-2 cut inside the soft decay; candidate 3 keeps 250 ms and
-    # leaves only the floor-like padding to remove.
-    np.testing.assert_array_equal(conditioned, audio[:650])
-    assert conditioned.flags.c_contiguous
-    assert result.trim_confirmed is True
-    assert result.trim_end_sample == 650
-    assert result.removed_frames == 40
-    assert result.removed_tail_checked is True
-    assert result.removed_tail_verified is True
-    assert result.removed_tail_head_rms == pytest.approx(0.001)
-    assert result.removed_tail_end_rms == pytest.approx(0.001)
-    assert result.candidates_tried == 3
-    assert result.applied_keep_seconds == 0.25
-    assert result.applied_floor_margin_db == 4.0
-    assert result.search_exhausted is False
-    assert result.estimated_tail_frames == 150
+    # Synthetic levels are a regression fixture, not a claim about real speech.
+    np.testing.assert_array_equal(conditioned, audio)
+    assert result.trim_confirmed is False
+    assert result.trim_end_sample == len(audio)
+    assert result.removed_frames == 0
+    assert result.estimated_tail_frames == 0
+    assert result.estimated_tail_seconds == 0
 
 
-def test_removed_tail_with_matching_floor_levels_is_verified() -> None:
+def test_matching_removed_tail_levels_do_not_verify_silence() -> None:
     sample_rate = 1_000
     audio = np.concatenate(
         (
@@ -227,21 +203,14 @@ def test_removed_tail_with_matching_floor_levels_is_verified() -> None:
 
     conditioned, result = condition_speech_tail(audio, sample_rate=sample_rate)
 
-    np.testing.assert_array_equal(conditioned, audio[:550])
-    assert result.trim_confirmed is True
-    assert result.removed_frames == 250
-    assert result.removed_tail_checked is True
-    assert result.removed_tail_verified is True
-    assert result.removed_tail_head_rms == pytest.approx(0.001)
-    assert result.removed_tail_end_rms == pytest.approx(0.001)
-    assert result.estimated_tail_frames == 150
-    assert result.candidates_tried == 1
-    assert result.applied_keep_seconds == 0.15
-    assert result.applied_floor_margin_db == 4.0
-    assert result.search_exhausted is False
+    np.testing.assert_array_equal(conditioned, audio)
+    assert result.trim_confirmed is False
+    assert result.removed_frames == 0
+    assert result.removed_tail_verified is False
+    assert result.estimated_tail_frames == 0
 
 
-def test_exhausted_threshold_ladder_preserves_the_full_clip() -> None:
+def test_speech_like_decay_preserves_full_audio_when_no_silence_is_proven() -> None:
     sample_rate = 1_000
     audio = np.concatenate(
         (
@@ -258,12 +227,51 @@ def test_exhausted_threshold_ladder_preserves_the_full_clip() -> None:
     assert result.trim_confirmed is False
     assert result.trim_end_sample == len(audio)
     assert result.removed_frames == 0
-    assert result.candidates_tried == 6
-    assert result.search_exhausted is True
-    assert result.applied_keep_seconds == 0.0
-    assert result.applied_floor_margin_db == 0.0
-    assert result.removed_tail_checked is True
     assert result.removed_tail_verified is False
-    assert result.removed_tail_head_rms > result.removed_tail_end_rms
     assert result.tail_estimate_confirmed is False
+    assert result.estimated_tail_frames == 0
+
+
+@pytest.mark.parametrize("sample_rate", [1_000, 8_000])
+@pytest.mark.parametrize("tail_kind", ["flat", "noisy_floor"])
+def test_ambiguous_flat_or_noisy_tail_is_preserved(sample_rate: int, tail_kind: str) -> None:
+    tail_frames = round(0.3 * sample_rate)
+    if tail_kind == "flat":
+        tail = np.full(tail_frames, 0.02, dtype=np.float32)
+    else:
+        rng = np.random.default_rng(42)
+        tail = rng.normal(0, 0.002, tail_frames).astype(np.float32)
+    audio = np.concatenate((np.full(round(0.3 * sample_rate), 0.5, dtype=np.float32), tail))
+
+    conditioned, result = condition_speech_tail(audio, sample_rate=sample_rate)
+
+    # Synthetic levels/noise exercise ambiguity; they are not labeled recordings.
+    np.testing.assert_array_equal(conditioned, audio)
+    assert result.trim_end_sample == len(audio)
+    assert result.removed_frames == 0
+    assert result.estimated_tail_frames == 0
+    assert result.estimated_tail_seconds == 0
+
+
+def test_equal_endpoint_levels_cannot_hide_speech_in_removed_region(monkeypatch) -> None:
+    from types import SimpleNamespace
+
+    def propose_trim(audio, **kwargs):
+        return audio[:900], SimpleNamespace(
+            confirmed=True,
+            trim_end_sample=900,
+            silence_start_sample=300,
+        )
+
+    monkeypatch.setattr(audiosig, "trim_terminal_silence", propose_trim)
+    audio = np.full(1_200, 0.001, dtype=np.float32)
+    audio[:300] = 0.5
+    audio[1_000:1_040] = 0.02  # Synthetic speech-like energy inside the proposed removal.
+
+    conditioned, result = condition_speech_tail(audio, sample_rate=1_000)
+
+    np.testing.assert_array_equal(conditioned, audio)
+    assert result.trim_end_sample == len(audio)
+    assert result.removed_frames == 0
+    assert result.removed_tail_verified is False
     assert result.estimated_tail_frames == 0

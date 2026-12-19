@@ -287,7 +287,7 @@ def test_pause_policy_profile_derivation_and_strict_explicit_loader(tmp_path):
         PausePolicy.load(symlink)
 
 
-def test_pause_policy_resolves_final_target_before_credit_and_is_idempotent(tmp_path):
+def test_pause_policy_generates_full_target_without_tail_credit_and_is_idempotent(tmp_path):
     from audiocompose.integrations.renderplan_metadata import (
         AUDIOCOMPOSE_PAUSE_APPLIED_TAIL_CREDIT_SECONDS,
         AUDIOCOMPOSE_PAUSE_ESTIMATED_PRECEDING_TAIL_SECONDS,
@@ -321,11 +321,11 @@ def test_pause_policy_resolves_final_target_before_credit_and_is_idempotent(tmp_
         pause_policy=policy,
     )
     silence = job.items[-1]
-    assert silence.seconds == pytest.approx(0.4)
+    assert silence.seconds == pytest.approx(0.5)
     assert silence.metadata[AUDIOCOMPOSE_PAUSE_TARGET_SECONDS] == 0.5
-    assert silence.metadata[AUDIOCOMPOSE_PAUSE_ESTIMATED_PRECEDING_TAIL_SECONDS] == 0.1
-    assert silence.metadata[AUDIOCOMPOSE_PAUSE_APPLIED_TAIL_CREDIT_SECONDS] == 0.1
-    assert silence.metadata[AUDIOCOMPOSE_PAUSE_GENERATED_SECONDS] == pytest.approx(0.4)
+    assert silence.metadata[AUDIOCOMPOSE_PAUSE_ESTIMATED_PRECEDING_TAIL_SECONDS] == 0.0
+    assert silence.metadata[AUDIOCOMPOSE_PAUSE_APPLIED_TAIL_CREDIT_SECONDS] == 0.0
+    assert silence.metadata[AUDIOCOMPOSE_PAUSE_GENERATED_SECONDS] == pytest.approx(0.5)
 
     reapplied = voicerender_integration._apply_pause_policy(
         job,

@@ -42,6 +42,17 @@ class AudioBufferSource:
 class RenderedAudioBuffer:
     """Completed producer-rendered speech for one exact RenderPlan occurrence.
 
+    ``word_timings`` is opaque optional producer metadata. VoiceRender's current
+    Kokoro adapter transfers ``text``, ``char_start``, ``char_end``,
+    ``start_sample``, and ``end_sample`` mappings, with sample coordinates in the
+    returned waveform. Those values originate in Pykokoro's model-predicted
+    duration alignment (``WordTiming.source == "model_pred_dur"``); VoiceRender
+    validates monotonic, in-range coordinates but provides no confidence or
+    completeness guarantee, and its adapter drops the source field. This generic
+    buffer only requires timing entries to be mappings. Persisted speech artifacts
+    do not carry these timings. They are therefore not evidence that a tail is
+    silent and must not authorize trimming or pause credit.
+
     On the trusted in-memory handoff, valid non-emphasis controls belong to the
     upstream producer. This records ownership, not acoustic semantic verification.
     """

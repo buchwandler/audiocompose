@@ -31,7 +31,6 @@ from .renderplan import (
 )
 from .renderplan_metadata import (
     AUDIOCOMPOSE_PAUSE_APPLIED_TAIL_CREDIT_SECONDS,
-    AUDIOCOMPOSE_PAUSE_ESTIMATED_PRECEDING_TAIL_SECONDS,
     AUDIOCOMPOSE_PAUSE_GENERATED_SECONDS,
     AUDIOCOMPOSE_PAUSE_TARGET_SECONDS,
     RENDER_DIAGNOSTICS_FILENAME,
@@ -584,12 +583,7 @@ def _apply_pause_policy(
                     role=role,
                     where=f"RenderPlan pause {plan_item.pause_id or index}",
                 )
-        estimated_tail_seconds = float(
-            job_item.metadata.get(AUDIOCOMPOSE_PAUSE_ESTIMATED_PRECEDING_TAIL_SECONDS, 0.0)
-        )
-        applied_credit_seconds, generated_seconds = _pause_durations(
-            target_seconds, estimated_tail_seconds
-        )
+        applied_credit_seconds, generated_seconds = _pause_durations(target_seconds)
         metadata = dict(job_item.metadata)
         metadata.update(
             {

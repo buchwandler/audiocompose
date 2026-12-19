@@ -21,7 +21,6 @@ from ..model import AudioClip, AudioJob, OutputPolicy, Silence
 from ..operations import Gain
 from ..sources import AudioBufferSource, AudioSource, RenderedAudioBuffer
 from ..speech_boundaries import (
-    _PAUSE_CREDIT_MAX_SECONDS,
     SPEECH_BOUNDARY_POLICY_ID,
     condition_speech_tail,
 )
@@ -57,6 +56,7 @@ from .renderplan_metadata import (
     AUDIOCOMPOSE_SPEECH_BOUNDARY_REMOVED_TAIL_END_RMS,
     AUDIOCOMPOSE_SPEECH_BOUNDARY_REMOVED_TAIL_HEAD_RMS,
     AUDIOCOMPOSE_SPEECH_BOUNDARY_REMOVED_TAIL_VERIFIED,
+    AUDIOCOMPOSE_SPEECH_BOUNDARY_REMOVED_TAIL_EVIDENCE_STATUS,
     AUDIOCOMPOSE_SPEECH_BOUNDARY_SEARCH_EXHAUSTED,
     AUDIOCOMPOSE_SPEECH_BOUNDARY_TAIL_ESTIMATE_CONFIRMED,
     AUDIOCOMPOSE_SPEECH_BOUNDARY_TAIL_ESTIMATE_START_SAMPLE,
@@ -91,7 +91,7 @@ from .renderplan_metadata import (
 
 MANIFEST_FILENAME = "render-manifest.toml"
 
-PAUSE_TAIL_CREDIT_POLICY_ID = "audiocompose.pause-tail-credit.v1"
+PAUSE_TAIL_CREDIT_POLICY_ID = "audiocompose.pause-tail-credit.v2"
 
 
 @dataclass(frozen=True, slots=True)
@@ -513,6 +513,9 @@ def _materialize_speech(
             AUDIOCOMPOSE_SPEECH_BOUNDARY_ESTIMATED_TAIL_SECONDS: (boundary.estimated_tail_seconds),
             AUDIOCOMPOSE_SPEECH_BOUNDARY_REMOVED_TAIL_CHECKED: boundary.removed_tail_checked,
             AUDIOCOMPOSE_SPEECH_BOUNDARY_REMOVED_TAIL_VERIFIED: boundary.removed_tail_verified,
+            AUDIOCOMPOSE_SPEECH_BOUNDARY_REMOVED_TAIL_EVIDENCE_STATUS: (
+                boundary.removed_tail_evidence_status
+            ),
             AUDIOCOMPOSE_SPEECH_BOUNDARY_REMOVED_TAIL_HEAD_RMS: boundary.removed_tail_head_rms,
             AUDIOCOMPOSE_SPEECH_BOUNDARY_REMOVED_TAIL_END_RMS: boundary.removed_tail_end_rms,
             AUDIOCOMPOSE_SPEECH_BOUNDARY_CANDIDATES_TRIED: boundary.candidates_tried,
@@ -554,16 +557,9 @@ def _materialize_speech(
     )
 
 
-def _pause_durations(
-    target_seconds: float, estimated_preceding_tail_seconds: float
-) -> tuple[float, float]:
-    applied_credit_seconds = min(
-        target_seconds,
-        estimated_preceding_tail_seconds,
-        _PAUSE_CREDIT_MAX_SECONDS,
-    )
-    generated_seconds = max(0.0, target_seconds - applied_credit_seconds)
-    return applied_credit_seconds, generated_seconds
+def _pause_durations(target_seconds: float) -> tuple[float, float]:
+    """Keep the requested pause intact without independent silence evidence."""
+    return 0.0, target_seconds
 
 
 def _materialize_pause(
@@ -575,9 +571,7 @@ def _materialize_pause(
 ) -> Silence:
     pause_id = item.pause_id or item.computed_id()
     target_seconds = item.duration_ms / 1000.0
-    applied_credit_seconds, generated_seconds = _pause_durations(
-        target_seconds, preceding_tail_seconds
-    )
+    applied_credit_seconds, generated_seconds = _pause_durations(target_seconds)
     metadata: dict[str, Any] = {
         "kind": "pause",
         RENDERPLAN_PLAN_ID: plan_id,
