@@ -185,12 +185,12 @@ def _windows_replace_fd(root: _WindowsDirectory, fd: int, destination: str) -> N
         or getattr(info, "st_file_attributes", 0) & _FILE_ATTRIBUTE_REPARSE_POINT
     ):
         raise AudioComposeError("refusing unsafe AudioCompose temporary state file")
-    encoded_name = destination.encode("utf-16-le")
+    encoded_name = str(root.path / destination).encode("utf-16-le")
     name_offset = _FileRenameInfo.file_name.offset
     payload = ctypes.create_string_buffer(name_offset + len(encoded_name))
     rename_info = ctypes.cast(payload, ctypes.POINTER(_FileRenameInfo)).contents
     rename_info.replace_if_exists = True
-    rename_info.root_directory = root.handles[-1]
+    rename_info.root_directory = None
     rename_info.file_name_length = len(encoded_name)
     ctypes.memmove(ctypes.addressof(rename_info) + name_offset, encoded_name, len(encoded_name))
     if not _kernel32.SetFileInformationByHandle(
