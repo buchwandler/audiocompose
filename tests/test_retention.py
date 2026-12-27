@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 from pathlib import Path
 
@@ -75,6 +76,19 @@ def test_prune_only_report_owned_audio_and_reject_stale_report(tmp_path: Path) -
     assert result.outcomes[0].status == "pruned"
     assert not (root / first.relative_path).exists()
     assert (root / second.relative_path).is_file()
+    state_path = root / ".audiocompose-retention.json"
+    assert state_path.exists(), f"retention state missing; directory contains: {list(root.iterdir())}"
+
+    state = json.loads(state_path.read_text(encoding="utf-8"))
+    assert state["items"][first.artifact_id] == {
+        "relative_path": first.relative_path,
+        "sha256": first.sha256,
+        "report_revision": inventory.report_revision,
+        "final_receipt": _receipt(),
+        "scope": "variant/chapter-1",
+        "policy": "final",
+        "status": "pruned",
+    }
     current = retention.inspect_composed_artifacts(root, variant="voice1")
     assert [item.availability for item in current.artifacts] == ["pruned", "available"]
     repeated = retention.prune_composed_artifacts(
