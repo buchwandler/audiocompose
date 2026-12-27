@@ -77,7 +77,9 @@ def test_prune_only_report_owned_audio_and_reject_stale_report(tmp_path: Path) -
     assert not (root / first.relative_path).exists()
     assert (root / second.relative_path).is_file()
     state_path = root / ".audiocompose-retention.json"
-    assert state_path.exists(), f"retention state missing; directory contains: {list(root.iterdir())}"
+    assert state_path.exists(), (
+        f"retention state missing; directory contains: {list(root.iterdir())}"
+    )
 
     state = json.loads(state_path.read_text(encoding="utf-8"))
     assert state["items"][first.artifact_id] == {
