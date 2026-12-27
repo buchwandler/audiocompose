@@ -66,6 +66,15 @@ from .renderplan import (
     compose_renderplan,
     compose_renderplan_memory,
 )
+from .retention import (
+    ComposedArtifact,
+    ComposedArtifactInventory,
+    ComposedArtifactOutcome,
+    ComposedArtifactPruneResult,
+    exclusive_composition_lock,
+    inspect_composed_artifacts,
+    prune_composed_artifacts,
+)
 from .schema import audiojob_schema
 from .sources import AudioBufferSource, AudioFileSource, RenderedAudioBuffer
 from .variants import (
@@ -78,6 +87,13 @@ from .variants import (
 )
 
 __all__ = [
+    "ComposedArtifact",
+    "ComposedArtifactInventory",
+    "ComposedArtifactOutcome",
+    "ComposedArtifactPruneResult",
+    "exclusive_composition_lock",
+    "inspect_composed_artifacts",
+    "prune_composed_artifacts",
     "__version__",
     "BundleComposeOptions",
     "BundleComposeResult",

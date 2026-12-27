@@ -1845,18 +1845,21 @@ def compose_book(
         force=force,
         fail_fast=fail_fast,
     )
-    result = _compose_resolved_book(
-        context,
-        policy,
-        force=force,
-        pause_policy=resolved_pause_policy,
-        pause_policy_provenance=pause_policy_provenance,
-        default_role=profile.default_role,
-        fail_fast=fail_fast,
-        emphasis_policy=emphasis_policy,
-        terminal_padding_policy=terminal_padding_policy,
-        on_progress=on_progress,
-    )
+    from .retention import exclusive_composition_lock
+
+    with exclusive_composition_lock(context.output_variant_dir):
+        result = _compose_resolved_book(
+            context,
+            policy,
+            force=force,
+            pause_policy=resolved_pause_policy,
+            pause_policy_provenance=pause_policy_provenance,
+            default_role=profile.default_role,
+            fail_fast=fail_fast,
+            emphasis_policy=emphasis_policy,
+            terminal_padding_policy=terminal_padding_policy,
+            on_progress=on_progress,
+        )
     return _book_result_from_dict(context, result, request)
 
 

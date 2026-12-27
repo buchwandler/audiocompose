@@ -162,3 +162,4 @@
 {"data":{"updated_rows":5},"event":"audit.updated","event_id":"event-0162","record_revisions":{"commit_audit_sheet":2},"release_version":"v0.3.14","schema_version":2}
 {"data":{"entry_ids":["entry-0001","entry-0002"],"synced_audit_rows":4},"event":"entry.batch_added","event_id":"event-0163","record_revisions":{"commit_audit_sheet":3,"entry:v0.3.14/entry-0001":1,"entry:v0.3.14/entry-0002":1,"release:v0.3.14":3},"release_version":"v0.3.14","schema_version":2}
 {"data":{"released_at":"2026-12-16"},"event":"release.finalized","event_id":"event-0164","record_revisions":{"release:v0.3.13":4},"release_version":"v0.3.13","schema_version":2}
+{"data":{"kind":"added","status":"accepted"},"entry_id":"entry-0003","event":"entry.added","event_id":"event-0165","record_revisions":{"entry:v0.3.14/entry-0003":1,"release:v0.3.14":4},"release_version":"v0.3.14","schema_version":2}

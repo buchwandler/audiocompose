@@ -6,10 +6,12 @@ import importlib
 import os
 import stat
 import time
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
+from functools import wraps
+from inspect import signature
 from pathlib import Path, PureWindowsPath
-from typing import Any, Literal
+from typing import Any, Literal, ParamSpec, TypeVar
 
 from .document_contract import (
     COMPOSE_REPORT_FILENAME,
@@ -28,6 +30,35 @@ from .speech_boundaries import TerminalPaddingPolicy
 
 _DOCUMENT_REPORT_FORMAT = "audiocompose" + "-document-report"
 _DOCUMENT_RESULT_FORMAT = "audiocompose" + "-document-result"
+
+
+_P = ParamSpec("_P")
+_R = TypeVar("_R")
+
+
+def _serialize_document_composition(
+    function: Callable[_P, _R],
+) -> Callable[_P, _R]:
+    @wraps(function)
+    def wrapped(*args: _P.args, **kwargs: _P.kwargs) -> _R:
+        bound = signature(function).bind(*args, **kwargs)
+        bound.apply_defaults()
+        arguments = bound.arguments
+        context = resolve_document(
+            arguments["document"],
+            arguments["variant"],
+            renderplan_root=arguments["renderplan_root"],
+            voicerender_root=arguments["voicerender_root"],
+            output_root=arguments["output_root"],
+            media_root=arguments["media_root"],
+            save_audiojob=arguments["save_audiojob"],
+        )
+        from .retention import exclusive_composition_lock
+
+        with exclusive_composition_lock(context.output_variant_dir):
+            return function(*args, **kwargs)
+
+    return wrapped
 
 
 def _error(
@@ -683,6 +714,7 @@ def _document_job_is_prior(path: Path, report: dict[str, Any], job_id: str, sche
     )
 
 
+@_serialize_document_composition
 def compose_document(
     document: str | Path,
     *,
