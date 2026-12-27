@@ -12,6 +12,8 @@ permissions:
 jobs:
   tests:
     uses: ./.github/workflows/tests.yml
+    with:
+      operating-systems: '["ubuntu-latest", "windows-latest"]'
 
   deploy:
     needs: tests
