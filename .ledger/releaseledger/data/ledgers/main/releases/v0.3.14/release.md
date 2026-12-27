@@ -3,20 +3,20 @@ schema_version: 2
 object_type: release
 versioning:
   schema_version: 1
-  revision: 4
+  revision: 6
 version: v0.3.14
-status: planned
+status: released
 history_state: curated
 title: null
-released_at: null
+released_at: "2026-12-19"
 previous_version: v0.3.13
 cancel_reason: null
 superseded_by: null
-changelog_file: null
+changelog_file: docs/changelog.md
 boundary_ref: null
 source_refs: []
 source_count: null
-entry_count: 3
+entry_count: 2
 artifact_count: 0
 git_base_ref: v0.3.13
 git_base_sha: a5d913f175c9c1831472a856e95463f4dc4d3308
