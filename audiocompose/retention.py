@@ -145,7 +145,10 @@ def _read_report(root_fd: int) -> tuple[dict[str, object], str]:
     finally:
         os.close(descriptor)
     try:
-        import tomllib
+        try:
+            import tomllib
+        except ModuleNotFoundError:
+            import tomli as tomllib
 
         report = tomllib.loads(payload.decode("utf-8"))
     except (UnicodeDecodeError, ValueError) as exc:
