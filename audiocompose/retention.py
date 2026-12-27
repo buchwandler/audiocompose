@@ -341,9 +341,11 @@ def _open_directory(path: Path, *, create: bool = False) -> _Root:
         return os.open(root, flags)
 
     handles: list[int] = []
-    current = Path(root.anchor)
+    candidates = [Path(root.anchor)]
+    for component in root.parts[1:]:
+        candidates.append(candidates[-1] / component)
     try:
-        for candidate in (current, *(current / part for part in root.parts[1:])):
+        for candidate in candidates:
             access = _FILE_READ_ATTRIBUTES
             if candidate == root:
                 access |= _FILE_LIST_DIRECTORY | _FILE_ADD_FILE
@@ -356,7 +358,6 @@ def _open_directory(path: Path, *, create: bool = False) -> _Root:
                 info.file_attributes & _FILE_ATTRIBUTE_REPARSE_POINT
             ):
                 raise AudioComposeError(f"refusing unsafe AudioCompose directory: {candidate}")
-            current = candidate
     except BaseException:
         for handle in reversed(handles):
             _kernel32.CloseHandle(handle)
