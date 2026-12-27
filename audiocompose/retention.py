@@ -43,6 +43,7 @@ if os.name == "nt":
     _GENERIC_READ = 0x80000000
     _GENERIC_WRITE = 0x40000000
     _DELETE = 0x00010000
+    _WINDOWS_O_ACCMODE = 0x0003
     _FILE_READ_ATTRIBUTES = 0x00000080
     _FILE_LIST_DIRECTORY = 0x00000001
     _FILE_ADD_FILE = 0x00000002
@@ -150,7 +151,7 @@ def _windows_child_fd(
     handle = _windows_open_handle(
         root.path / name, access, creation, share_write=share_write
     )
-    fd_flags = flags & (os.O_ACCMODE | getattr(os, "O_APPEND", 0))
+    fd_flags = flags & (_WINDOWS_O_ACCMODE | getattr(os, "O_APPEND", 0))
     try:
         return _windows_open_osfhandle(handle, fd_flags | getattr(os, "O_BINARY", 0))
     except BaseException:
