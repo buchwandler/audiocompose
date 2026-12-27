@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import os
 from pathlib import Path
 
 import numpy as np
@@ -228,6 +229,63 @@ def test_compose_lock_rejects_concurrent_inventory(tmp_path: Path) -> None:
     with retention.exclusive_composition_lock(root):
         with pytest.raises(AudioComposeError, match="locked"):
             retention.inspect_composed_artifacts(root, variant="voice1")
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows handle backend regression")
+@pytest.mark.parametrize("linked_name", [".audiocompose.lock", "compose-report.toml", ".audiocompose-retention.json"])
+def test_windows_rejects_reparse_control_files(
+    linked_name: str, tmp_path: Path
+) -> None:
+    root = tmp_path / "voice1"
+    root.mkdir()
+    digest = _wav(root / "chapter.wav", 0.1)
+    _book_report(root, {"chapter": ("chapter.wav", digest)})
+    target = tmp_path / "external-data"
+    if linked_name == "compose-report.toml":
+        target.write_text((root / linked_name).read_text(encoding="utf-8"), encoding="utf-8")
+    else:
+        target.write_text('{"version": 1, "items": {}}\n', encoding="utf-8")
+    (root / linked_name).unlink(missing_ok=True)
+    (root / linked_name).symlink_to(target)
+
+    with pytest.raises(AudioComposeError, match="AudioCompose"):
+        retention.inspect_composed_artifacts(root, variant="voice1")
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows handle-based deletion regression")
+def test_windows_prune_rejects_replaced_artifact(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    root = tmp_path / "voice1"
+    root.mkdir()
+    artifact_path = root / "chapter.wav"
+    digest = _wav(artifact_path, 0.1)
+    _book_report(root, {"chapter": ("chapter.wav", digest)})
+    inventory = retention.inspect_composed_artifacts(root, variant="voice1")
+    original_write_state = retention._write_state
+    replaced = False
+
+    def replace_before_unlink(root_fd: int, items: object) -> None:
+        nonlocal replaced
+        original_write_state(root_fd, items)  # type: ignore[arg-type]
+        if not replaced:
+            replaced = True
+            artifact_path.unlink()
+            _wav(artifact_path, 0.9)
+
+    monkeypatch.setattr(retention, "_write_state", replace_before_unlink)
+    with pytest.raises(AudioComposeError, match="changed before removal"):
+        retention.prune_composed_artifacts(
+            root,
+            [inventory.artifacts[0].artifact_id],
+            variant="voice1",
+            protected_paths=(),
+            expected_report_revision=inventory.report_revision,
+            policy="final",
+            authorizing_final_receipt=_receipt(),
+            scope="variant/chapter",
+        )
+    assert artifact_path.is_file()
+    assert hashlib.sha256(artifact_path.read_bytes()).hexdigest() != digest.removeprefix("sha256:")
 
 
 def test_report_paths_not_matching_composer_naming_are_ignored(tmp_path: Path) -> None:

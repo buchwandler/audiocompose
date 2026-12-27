@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import importlib
 import json
 import os
 import stat
@@ -13,6 +14,258 @@ from pathlib import Path
 from typing import Literal
 
 from .errors import AudioComposeError
+
+
+@dataclass(slots=True)
+class _WindowsDirectory:
+    path: Path
+    handles: tuple[int, ...]
+
+
+_Root = int | _WindowsDirectory
+
+if os.name == "nt":
+    import ctypes
+    from ctypes import wintypes
+
+    _ctypes_api = importlib.import_module("ctypes")
+    _msvcrt_api = importlib.import_module("msvcrt")
+    _windows_error = _ctypes_api.WinError
+    _windows_last_error = _ctypes_api.get_last_error
+    _windows_open_osfhandle = _msvcrt_api.open_osfhandle
+    _windows_get_osfhandle = _msvcrt_api.get_osfhandle
+    _windows_locking = _msvcrt_api.locking
+    _WINDOWS_LK_NBLCK = _msvcrt_api.LK_NBLCK
+    _WINDOWS_LK_UNLCK = _msvcrt_api.LK_UNLCK
+
+    _kernel32 = _ctypes_api.WinDLL("kernel32", use_last_error=True)
+    _INVALID_HANDLE_VALUE = ctypes.c_void_p(-1).value
+    _GENERIC_READ = 0x80000000
+    _GENERIC_WRITE = 0x40000000
+    _DELETE = 0x00010000
+    _FILE_READ_ATTRIBUTES = 0x00000080
+    _FILE_LIST_DIRECTORY = 0x00000001
+    _FILE_ADD_FILE = 0x00000002
+    _FILE_SHARE_READ = 0x00000001
+    _FILE_SHARE_WRITE = 0x00000002
+    _OPEN_EXISTING = 3
+    _CREATE_ALWAYS = 2
+    _OPEN_ALWAYS = 4
+    _CREATE_NEW = 1
+    _FILE_FLAG_OPEN_REPARSE_POINT = 0x00200000
+    _FILE_FLAG_BACKUP_SEMANTICS = 0x02000000
+    _FILE_ATTRIBUTE_DIRECTORY = 0x00000010
+    _FILE_ATTRIBUTE_REPARSE_POINT = 0x00000400
+    _FILE_RENAME_INFO_CLASS = 3
+    _FILE_DISPOSITION_INFO_CLASS = 4
+
+    class _ByHandleFileInformation(ctypes.Structure):
+        _fields_ = [
+            ("file_attributes", wintypes.DWORD),
+            ("creation_time_low", wintypes.DWORD),
+            ("creation_time_high", wintypes.DWORD),
+            ("last_access_time_low", wintypes.DWORD),
+            ("last_access_time_high", wintypes.DWORD),
+            ("last_write_time_low", wintypes.DWORD),
+            ("last_write_time_high", wintypes.DWORD),
+            ("volume_serial_number", wintypes.DWORD),
+            ("file_size_high", wintypes.DWORD),
+            ("file_size_low", wintypes.DWORD),
+            ("number_of_links", wintypes.DWORD),
+            ("file_index_high", wintypes.DWORD),
+            ("file_index_low", wintypes.DWORD),
+        ]
+
+    _kernel32.CreateFileW.argtypes = [
+        wintypes.LPCWSTR,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        wintypes.LPVOID,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        wintypes.HANDLE,
+    ]
+    _kernel32.CreateFileW.restype = wintypes.HANDLE
+    _kernel32.GetFileInformationByHandle.argtypes = [
+        wintypes.HANDLE,
+        ctypes.POINTER(_ByHandleFileInformation),
+    ]
+    _kernel32.GetFileInformationByHandle.restype = wintypes.BOOL
+    _kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    _kernel32.CloseHandle.restype = wintypes.BOOL
+    _kernel32.SetFileInformationByHandle.argtypes = [
+        wintypes.HANDLE,
+        wintypes.DWORD,
+        wintypes.LPVOID,
+        wintypes.DWORD,
+    ]
+    _kernel32.SetFileInformationByHandle.restype = wintypes.BOOL
+def _windows_info(handle: int) -> _ByHandleFileInformation:
+    info = _ByHandleFileInformation()
+    if not _kernel32.GetFileInformationByHandle(handle, ctypes.byref(info)):
+        raise _windows_error(_windows_last_error())
+    return info
+
+
+def _windows_open_handle(
+    path: Path, access: int, creation: int, *, directory: bool = False, share_write: bool = False
+) -> int:
+    share = _FILE_SHARE_READ | (_FILE_SHARE_WRITE if share_write else 0)
+    attributes = _FILE_FLAG_OPEN_REPARSE_POINT
+    if directory:
+        attributes |= _FILE_FLAG_BACKUP_SEMANTICS
+    handle = _kernel32.CreateFileW(
+        str(path), access, share, None, creation, attributes, None
+    )
+    if handle is None or handle == _INVALID_HANDLE_VALUE:
+        raise _windows_error(_windows_last_error())
+    return int(handle)
+
+
+def _windows_child_fd(
+    root: _WindowsDirectory,
+    name: str,
+    flags: int,
+    *,
+    mode: int = 0o600,
+    extra_access: int = 0,
+    share_write: bool = False,
+) -> int:
+    del mode
+    if name in {"", ".", ".."} or "/" in name or "\\" in name or Path(name).name != name:
+        raise AudioComposeError(f"unsafe AudioCompose child name: {name!r}")
+    access = extra_access
+    if flags & os.O_RDWR:
+        access |= _GENERIC_READ | _GENERIC_WRITE
+    elif flags & os.O_WRONLY:
+        access |= _GENERIC_WRITE
+    else:
+        access |= _GENERIC_READ
+    if flags & os.O_CREAT:
+        creation = _CREATE_NEW if flags & os.O_EXCL else _OPEN_ALWAYS
+    elif flags & os.O_TRUNC:
+        creation = _CREATE_ALWAYS
+    else:
+        creation = _OPEN_EXISTING
+    handle = _windows_open_handle(
+        root.path / name, access, creation, share_write=share_write
+    )
+    fd_flags = flags & (os.O_ACCMODE | getattr(os, "O_APPEND", 0))
+    try:
+        return _windows_open_osfhandle(handle, fd_flags | getattr(os, "O_BINARY", 0))
+    except BaseException:
+        _kernel32.CloseHandle(handle)
+        raise
+
+
+def _windows_set_disposition(fd: int) -> None:
+    delete_file = wintypes.BOOL(True)
+    handle = _windows_get_osfhandle(fd)
+    if not _kernel32.SetFileInformationByHandle(
+        handle,
+        _FILE_DISPOSITION_INFO_CLASS,
+        ctypes.byref(delete_file),
+        ctypes.sizeof(delete_file),
+    ):
+        raise _windows_error(_windows_last_error())
+
+
+def _windows_replace_fd(root: _WindowsDirectory, fd: int, destination: str) -> None:
+    class _FileRenameInfo(ctypes.Structure):
+        _fields_ = [
+            ("replace_if_exists", wintypes.BOOL),
+            ("root_directory", wintypes.HANDLE),
+            ("file_name_length", wintypes.DWORD),
+            ("file_name", wintypes.WCHAR * 1),
+        ]
+
+    info = os.fstat(fd)
+    if (
+        not stat.S_ISREG(info.st_mode)
+        or info.st_nlink != 1
+        or getattr(info, "st_file_attributes", 0) & _FILE_ATTRIBUTE_REPARSE_POINT
+    ):
+        raise AudioComposeError("refusing unsafe AudioCompose temporary state file")
+    encoded_name = destination.encode("utf-16-le")
+    name_offset = _FileRenameInfo.file_name.offset
+    payload = ctypes.create_string_buffer(name_offset + len(encoded_name))
+    rename_info = ctypes.cast(payload, ctypes.POINTER(_FileRenameInfo)).contents
+    rename_info.replace_if_exists = True
+    rename_info.root_directory = root.handles[-1]
+    rename_info.file_name_length = len(encoded_name)
+    ctypes.memmove(ctypes.addressof(rename_info) + name_offset, encoded_name, len(encoded_name))
+    if not _kernel32.SetFileInformationByHandle(
+        _windows_get_osfhandle(fd),
+        _FILE_RENAME_INFO_CLASS,
+        payload,
+        len(payload),
+    ):
+        raise _windows_error(_windows_last_error())
+
+
+def _windows_unlink_child(
+    root: _WindowsDirectory, name: str, expected_sha256: str | None = None
+) -> None:
+    fd = _windows_child_fd(root, name, os.O_RDONLY, extra_access=_DELETE)
+    try:
+        info = os.fstat(fd)
+        if (
+            not stat.S_ISREG(info.st_mode)
+            or info.st_nlink != 1
+            or getattr(info, "st_file_attributes", 0) & _FILE_ATTRIBUTE_REPARSE_POINT
+        ):
+            raise AudioComposeError("refusing unsafe AudioCompose file removal")
+        if expected_sha256 is not None:
+            digest = hashlib.sha256()
+            while chunk := os.read(fd, 1024 * 1024):
+                digest.update(chunk)
+            if "sha256:" + digest.hexdigest() != expected_sha256:
+                raise AudioComposeError("AudioCompose output changed before removal")
+        _windows_set_disposition(fd)
+    finally:
+        os.close(fd)
+
+
+def _open_child(
+    root: _Root,
+    name: str,
+    flags: int,
+    mode: int = 0o600,
+    *,
+    extra_access: int = 0,
+    share_write: bool = False,
+) -> int:
+    if isinstance(root, _WindowsDirectory):
+        return _windows_child_fd(
+            root, name, flags, mode=mode, extra_access=extra_access, share_write=share_write
+        )
+    return os.open(name, flags, mode, dir_fd=root)
+
+
+def _unlink_child(root: _Root, name: str, expected_sha256: str | None = None) -> None:
+    if isinstance(root, _WindowsDirectory):
+        _windows_unlink_child(root, name, expected_sha256)
+    else:
+        os.unlink(name, dir_fd=root)
+
+
+def _replace_child(root_fd: int, source: str, destination: str) -> None:
+    os.replace(source, destination, src_dir_fd=root_fd, dst_dir_fd=root_fd)
+
+def _sync_directory(root: _Root) -> None:
+    if isinstance(root, int):
+        os.fsync(root)
+    # Windows does not expose a documented directory-handle flush equivalent.
+    # State file contents are flushed before the atomic handle-relative rename.
+
+
+def _close_directory(root: _Root) -> None:
+    if isinstance(root, int):
+        os.close(root)
+        return
+    for handle in reversed(root.handles):
+        _kernel32.CloseHandle(handle)
+
 
 ArtifactAvailability = Literal["available", "pruned", "missing", "protected", "pending"]
 PruneStatus = Literal["pruned", "already_pruned", "unavailable", "protected"]
@@ -73,15 +326,42 @@ def _checked_directory(path: Path, *, create: bool) -> Path:
                 ) from None
             current.mkdir()
             info = current.lstat()
-        if stat.S_ISLNK(info.st_mode) or not stat.S_ISDIR(info.st_mode):
+        is_reparse = os.name == "nt" and bool(
+            getattr(info, "st_file_attributes", 0) & 0x00000400
+        )
+        if stat.S_ISLNK(info.st_mode) or is_reparse or not stat.S_ISDIR(info.st_mode):
             raise AudioComposeError(f"refusing unsafe AudioCompose directory: {current}")
     return absolute
 
 
-def _open_directory(path: Path, *, create: bool = False) -> int:
+def _open_directory(path: Path, *, create: bool = False) -> _Root:
     root = _checked_directory(path, create=create)
-    flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
-    return os.open(root, flags)
+    if os.name != "nt":
+        flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+        return os.open(root, flags)
+
+    handles: list[int] = []
+    current = Path(root.anchor)
+    try:
+        for candidate in (current, *(current / part for part in root.parts[1:])):
+            access = _FILE_READ_ATTRIBUTES
+            if candidate == root:
+                access |= _FILE_LIST_DIRECTORY | _FILE_ADD_FILE
+            handle = _windows_open_handle(
+                candidate, access, _OPEN_EXISTING, directory=True, share_write=True
+            )
+            handles.append(handle)
+            info = _windows_info(handle)
+            if not info.file_attributes & _FILE_ATTRIBUTE_DIRECTORY or (
+                info.file_attributes & _FILE_ATTRIBUTE_REPARSE_POINT
+            ):
+                raise AudioComposeError(f"refusing unsafe AudioCompose directory: {candidate}")
+            current = candidate
+    except BaseException:
+        for handle in reversed(handles):
+            _kernel32.CloseHandle(handle)
+        raise
+    return _WindowsDirectory(root, tuple(handles))
 
 
 @contextmanager
@@ -92,27 +372,33 @@ def exclusive_composition_lock(output_variant_dir: str | Path) -> Iterator[None]
     lock_fd: int | None = None
     try:
         flags = os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0)
-        lock_fd = os.open(_LOCK_NAME, flags, 0o600, dir_fd=root_fd)
+        try:
+            lock_fd = _open_child(root_fd, _LOCK_NAME, flags, 0o600, share_write=True)
+        except OSError as exc:
+            raise AudioComposeError(f"cannot open AudioCompose lock: {exc}") from exc
         lock_stat = os.fstat(lock_fd)
-        if not stat.S_ISREG(lock_stat.st_mode) or lock_stat.st_nlink != 1:
+        if (
+            not stat.S_ISREG(lock_stat.st_mode)
+            or lock_stat.st_nlink != 1
+            or getattr(lock_stat, "st_file_attributes", 0) & 0x00000400
+        ):
             raise AudioComposeError("refusing unsafe AudioCompose lock file")
         try:
             import fcntl
         except ImportError:
-            import msvcrt
 
             if lock_stat.st_size == 0:
                 os.write(lock_fd, b"\0")
             os.lseek(lock_fd, 0, os.SEEK_SET)
             try:
-                msvcrt.locking(lock_fd, msvcrt.LK_NBLCK, 1)
+                _windows_locking(lock_fd, _WINDOWS_LK_NBLCK, 1)
             except OSError as exc:
                 raise AudioComposeError("AudioCompose output is locked by another process") from exc
             try:
                 yield
             finally:
                 os.lseek(lock_fd, 0, os.SEEK_SET)
-                msvcrt.locking(lock_fd, msvcrt.LK_UNLCK, 1)
+                _windows_locking(lock_fd, _WINDOWS_LK_UNLCK, 1)
         else:
             try:
                 fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -125,18 +411,22 @@ def exclusive_composition_lock(output_variant_dir: str | Path) -> Iterator[None]
     finally:
         if lock_fd is not None:
             os.close(lock_fd)
-        os.close(root_fd)
+        _close_directory(root_fd)
 
 
-def _read_report(root_fd: int) -> tuple[dict[str, object], str]:
+def _read_report(root_fd: _Root) -> tuple[dict[str, object], str]:
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
     try:
-        descriptor = os.open(_REPORT_NAME, flags, dir_fd=root_fd)
+        descriptor = _open_child(root_fd, _REPORT_NAME, flags)
     except OSError as exc:
         raise AudioComposeError(f"cannot open AudioCompose report: {exc}") from exc
     try:
         info = os.fstat(descriptor)
-        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+        if (
+            not stat.S_ISREG(info.st_mode)
+            or info.st_nlink != 1
+            or getattr(info, "st_file_attributes", 0) & 0x00000400
+        ):
             raise AudioComposeError("refusing unsafe AudioCompose report")
         chunks: list[bytes] = []
         while chunk := os.read(descriptor, 1024 * 1024):
@@ -146,11 +436,11 @@ def _read_report(root_fd: int) -> tuple[dict[str, object], str]:
         os.close(descriptor)
     try:
         try:
-            import tomllib
+            toml = importlib.import_module("tomllib")
         except ModuleNotFoundError:
-            import tomli as tomllib
+            toml = importlib.import_module("tomli")
 
-        report = tomllib.loads(payload.decode("utf-8"))
+        report = toml.loads(payload.decode("utf-8"))
     except (UnicodeDecodeError, ValueError) as exc:
         raise AudioComposeError(f"invalid AudioCompose report: {exc}") from exc
     if report.get("version") != 1 or report.get("variant") is None:
@@ -165,6 +455,15 @@ def _safe_output_name(value: object) -> str | None:
         return None
     if not value.lower().endswith(".wav"):
         return None
+    if os.name == "nt":
+        if any(character in value for character in '<>:"|?*') or value.endswith((" ", ".")):
+            return None
+        device_name = value.rstrip(" .").split(".", 1)[0].upper()
+        if device_name in {"CON", "PRN", "AUX", "NUL"} or device_name in {
+            *(f"COM{number}" for number in range(1, 10)),
+            *(f"LPT{number}" for number in range(1, 10)),
+        }:
+            return None
     return value
 
 
@@ -227,12 +526,10 @@ def _report_artifacts(report: Mapping[str, object], variant: str) -> tuple[dict[
     return tuple(artifacts)
 
 
-def _read_state(root_fd: int) -> dict[str, dict[str, object]]:
+def _read_state(root_fd: _Root) -> dict[str, dict[str, object]]:
     try:
-        descriptor = os.open(
-            _STATE_NAME,
-            os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0),
-            dir_fd=root_fd,
+        descriptor = _open_child(
+            root_fd, _STATE_NAME, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
         )
     except FileNotFoundError:
         return {}
@@ -240,7 +537,11 @@ def _read_state(root_fd: int) -> dict[str, dict[str, object]]:
         raise AudioComposeError(f"cannot open AudioCompose retention state: {exc}") from exc
     try:
         info = os.fstat(descriptor)
-        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+        if (
+            not stat.S_ISREG(info.st_mode)
+            or info.st_nlink != 1
+            or getattr(info, "st_file_attributes", 0) & 0x00000400
+        ):
             raise AudioComposeError("refusing unsafe AudioCompose retention state")
         payload = b""
         while chunk := os.read(descriptor, 1024 * 1024):
@@ -271,40 +572,67 @@ def _read_state(root_fd: int) -> dict[str, dict[str, object]]:
     return items
 
 
-def _write_state(root_fd: int, items: Mapping[str, Mapping[str, object]]) -> None:
+def _write_state(root_fd: _Root, items: Mapping[str, Mapping[str, object]]) -> None:
     payload = (
         json.dumps({"version": 1, "items": items}, sort_keys=True, indent=2).encode("utf-8") + b"\n"
     )
     temporary = f".{_STATE_NAME}.{uuid.uuid4().hex}.tmp"
-    descriptor = os.open(
+    descriptor = _open_child(
+        root_fd,
         temporary,
         os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0),
         0o600,
-        dir_fd=root_fd,
+        extra_access=_DELETE if isinstance(root_fd, _WindowsDirectory) else 0,
     )
     try:
-        view = memoryview(payload)
-        while view:
-            written = os.write(descriptor, view)
-            view = view[written:]
-        os.fsync(descriptor)
-    finally:
-        os.close(descriptor)
-    try:
-        os.replace(temporary, _STATE_NAME, src_dir_fd=root_fd, dst_dir_fd=root_fd)
-        os.fsync(root_fd)
+        try:
+            view = memoryview(payload)
+            while view:
+                written = os.write(descriptor, view)
+                view = view[written:]
+            os.fsync(descriptor)
+            if isinstance(root_fd, _WindowsDirectory):
+                _windows_replace_fd(root_fd, descriptor, _STATE_NAME)
+        finally:
+            os.close(descriptor)
+        if isinstance(root_fd, int):
+            _replace_child(root_fd, temporary, _STATE_NAME)
+            _sync_directory(root_fd)
     except OSError:
         try:
-            os.unlink(temporary, dir_fd=root_fd)
+            _unlink_child(root_fd, temporary)
         except OSError:
             pass
         raise
 
-
 def _file_state(
-    root_fd: int, artifact: Mapping[str, str]
+    root_fd: _Root, artifact: Mapping[str, str]
 ) -> tuple[ArtifactAvailability, int | None, str | None]:
     name = artifact["relative_path"]
+    if isinstance(root_fd, _WindowsDirectory):
+        try:
+            descriptor = _open_child(root_fd, name, os.O_RDONLY)
+        except FileNotFoundError:
+            return "missing", None, None
+        except OSError as exc:
+            return "protected", None, str(exc)
+        digest = hashlib.sha256()
+        try:
+            opened = os.fstat(descriptor)
+            if (
+                not stat.S_ISREG(opened.st_mode)
+                or opened.st_nlink != 1
+                or getattr(opened, "st_file_attributes", 0) & _FILE_ATTRIBUTE_REPARSE_POINT
+            ):
+                return "protected", opened.st_size, "not a private regular file"
+            while chunk := os.read(descriptor, 1024 * 1024):
+                digest.update(chunk)
+            current = "sha256:" + digest.hexdigest()
+            if current != artifact["sha256"]:
+                return "protected", opened.st_size, "output checksum differs from compose report"
+            return "available", opened.st_size, None
+        finally:
+            os.close(descriptor)
     try:
         info = os.stat(name, dir_fd=root_fd, follow_symlinks=False)
     except FileNotFoundError:
@@ -336,7 +664,7 @@ def _file_state(
         os.close(descriptor)
 
 
-def _inventory(root_fd: int, variant: str) -> ComposedArtifactInventory:
+def _inventory(root_fd: _Root, variant: str) -> ComposedArtifactInventory:
     report, revision = _read_report(root_fd)
     if report.get("variant") != variant:
         raise AudioComposeError("AudioCompose report variant does not match output directory")
@@ -386,7 +714,7 @@ def inspect_composed_artifacts(
         try:
             return _inventory(root_fd, variant)
         finally:
-            os.close(root_fd)
+            _close_directory(root_fd)
 
 
 def prune_composed_artifacts(
@@ -465,8 +793,8 @@ def prune_composed_artifacts(
                 }
                 state[artifact_id] = record
                 _write_state(root_fd, state)
-                os.unlink(item.relative_path, dir_fd=root_fd)
-                os.fsync(root_fd)
+                _unlink_child(root_fd, item.relative_path, item.sha256)
+                _sync_directory(root_fd)
                 record["status"] = "pruned"
                 _write_state(root_fd, state)
                 outcomes.append(
@@ -474,7 +802,7 @@ def prune_composed_artifacts(
                 )
             return ComposedArtifactPruneResult(variant, inventory.report_revision, tuple(outcomes))
         finally:
-            os.close(root_fd)
+            _close_directory(root_fd)
 
 
 __all__ = [
