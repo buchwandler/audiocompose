@@ -101,6 +101,8 @@ if os.name == "nt":
         wintypes.DWORD,
     ]
     _kernel32.SetFileInformationByHandle.restype = wintypes.BOOL
+
+
 def _windows_info(handle: int) -> _ByHandleFileInformation:
     info = _ByHandleFileInformation()
     if not _kernel32.GetFileInformationByHandle(handle, ctypes.byref(info)):
@@ -115,9 +117,7 @@ def _windows_open_handle(
     attributes = _FILE_FLAG_OPEN_REPARSE_POINT
     if directory:
         attributes |= _FILE_FLAG_BACKUP_SEMANTICS
-    handle = _kernel32.CreateFileW(
-        str(path), access, share, None, creation, attributes, None
-    )
+    handle = _kernel32.CreateFileW(str(path), access, share, None, creation, attributes, None)
     if handle is None or handle == _INVALID_HANDLE_VALUE:
         raise _windows_error(_windows_last_error())
     return int(handle)
@@ -148,9 +148,7 @@ def _windows_child_fd(
         creation = _CREATE_ALWAYS
     else:
         creation = _OPEN_EXISTING
-    handle = _windows_open_handle(
-        root.path / name, access, creation, share_write=share_write
-    )
+    handle = _windows_open_handle(root.path / name, access, creation, share_write=share_write)
     fd_flags = flags & (_WINDOWS_O_ACCMODE | getattr(os, "O_APPEND", 0))
     try:
         return _windows_open_osfhandle(handle, fd_flags | getattr(os, "O_BINARY", 0))
@@ -253,6 +251,7 @@ def _unlink_child(root: _Root, name: str, expected_sha256: str | None = None) ->
 def _replace_child(root_fd: int, source: str, destination: str) -> None:
     os.replace(source, destination, src_dir_fd=root_fd, dst_dir_fd=root_fd)
 
+
 def _sync_directory(root: _Root) -> None:
     if isinstance(root, int):
         os.fsync(root)
@@ -327,9 +326,7 @@ def _checked_directory(path: Path, *, create: bool) -> Path:
                 ) from None
             current.mkdir()
             info = current.lstat()
-        is_reparse = os.name == "nt" and bool(
-            getattr(info, "st_file_attributes", 0) & 0x00000400
-        )
+        is_reparse = os.name == "nt" and bool(getattr(info, "st_file_attributes", 0) & 0x00000400)
         if stat.S_ISLNK(info.st_mode) or is_reparse or not stat.S_ISDIR(info.st_mode):
             raise AudioComposeError(f"refusing unsafe AudioCompose directory: {current}")
     return absolute
@@ -388,7 +385,6 @@ def exclusive_composition_lock(output_variant_dir: str | Path) -> Iterator[None]
         try:
             import fcntl
         except ImportError:
-
             if lock_stat.st_size == 0:
                 os.write(lock_fd, b"\0")
             os.lseek(lock_fd, 0, os.SEEK_SET)
@@ -530,9 +526,7 @@ def _report_artifacts(report: Mapping[str, object], variant: str) -> tuple[dict[
 
 def _read_state(root_fd: _Root) -> dict[str, dict[str, object]]:
     try:
-        descriptor = _open_child(
-            root_fd, _STATE_NAME, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
-        )
+        descriptor = _open_child(root_fd, _STATE_NAME, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
     except FileNotFoundError:
         return {}
     except OSError as exc:
@@ -606,6 +600,7 @@ def _write_state(root_fd: _Root, items: Mapping[str, Mapping[str, object]]) -> N
         except OSError:
             pass
         raise
+
 
 def _file_state(
     root_fd: _Root, artifact: Mapping[str, str]

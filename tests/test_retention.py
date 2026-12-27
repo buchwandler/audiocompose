@@ -230,11 +230,12 @@ def test_compose_lock_rejects_concurrent_inventory(tmp_path: Path) -> None:
         with pytest.raises(AudioComposeError, match="locked"):
             retention.inspect_composed_artifacts(root, variant="voice1")
 
+
 @pytest.mark.skipif(os.name != "nt", reason="Windows handle backend regression")
-@pytest.mark.parametrize("linked_name", [".audiocompose.lock", "compose-report.toml", ".audiocompose-retention.json"])
-def test_windows_rejects_reparse_control_files(
-    linked_name: str, tmp_path: Path
-) -> None:
+@pytest.mark.parametrize(
+    "linked_name", [".audiocompose.lock", "compose-report.toml", ".audiocompose-retention.json"]
+)
+def test_windows_rejects_reparse_control_files(linked_name: str, tmp_path: Path) -> None:
     root = tmp_path / "voice1"
     root.mkdir()
     digest = _wav(root / "chapter.wav", 0.1)
